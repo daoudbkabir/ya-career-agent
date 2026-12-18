@@ -1,35 +1,58 @@
 # Youth Academy Career Agent
 
-Open-source source code for the Youth Academy visitor consultant. The Worker serves the chat interface and API from one origin, so it does not send visitors through a Google Apps Script URL or depend on their Google account/profile.
+Open-source bilingual career and education chat assistant for [Youth Academy](https://yaopportunities.blogspot.com/). It embeds as a floating, waving sloth launcher on Blogger and serves the chat, API, retrieval data, and minimal operations console from one Cloudflare Worker origin. Visitors do not need Google sign-in and the assistant does not redirect to Drive or Apps Script.
 
-## What it does
+The public chat can help visitors understand Youth Academy's public services, discuss scholarships and admissions, find articles, plan careers, improve CV/application materials through guidance, practice interviews, and plan studies. It gives general guidance; it does not make official decisions or guarantee admissions, scholarships, jobs, visas, or service availability.
 
-- Career and education consultant in English and Bangla: opportunity discovery, scholarships/admissions, CV and letter drafting, interviews, tutoring, and study planning.
-- Live discovery search for opportunity questions, with official-source verification instructions.
-- Free-provider failover: Gemini Developer API, Groq, then OpenRouter's `openrouter/free` router. No paid-model route is configured. Provider availability, free tiers, and model quality can change; visitors share the configured free quotas.
-- Daily aggregate call caps in Cloudflare D1 and a per-visitor rate limit binding. D1 stores counters only, not visitor messages, IP addresses, or chat history.
-- The existing sloth chat UI, served directly by the Worker.
+## V1 features
+
+- Anonymous, session-based English and Bangla chat with streamed answers from configured free-tier providers.
+- Accessible responsive Blogger launcher with sloth avatar, greeting, open/close/minimize/expand controls, and a separate chat iframe.
+- Markdown subset with safe escaping, source links, message timestamps, copy/regenerate, helpful/unhelpful feedback, quick prompts, theme toggle, clear-confirmation, and retry handling.
+- Provider adapter for Gemini Developer API, Groq, and OpenRouter free models. Provider order and protective caps are admin-configurable. No paid model route or billing activation is included.
+- Optional Tavily web-search adapter, disabled by default and limited by an application monthly cap. When disabled/exhausted, the agent says live search is unavailable.
+- Blogger published feed ingestion, idempotent updates, stale article deactivation after a successful full sync, relevant article/FAQ retrieval, and daily scheduled plus authenticated manual synchronization.
+- Confirmed service request intake with minimum fields, charges/privacy notice, explicit separate confirmation, D1 idempotency key, AES-GCM encrypted payload, unique receipt reference, 180-day deletion, and admin-only review. Optional ntfy notification contains only reference and category.
+- Protected operations console for requests/status, sync, FAQs, feedback, usage and provider configuration. Admin APIs use a server-only password, signed HttpOnly cookie, same-origin checks, CSRF token for changes, and login rate limiting.
+- D1 migrations, GitHub Actions tests/deploy, privacy page, Blogger setup guide, English and Bangla operator documentation.
 
 ## Architecture
 
 ```text
-Blogger iframe → Cloudflare Worker (static chat + /api/chat) → free model providers
-                                      ├→ DuckDuckGo HTML search
-                                      └→ Blogger public RSS feed
-                       D1 counters + Cloudflare rate-limit binding
+Blogger page
+  └─ /embed.js + /embed.css (isolated shadow-DOM launcher)
+       └─ same-origin iframe / (chat UI)
+            ├─ POST /api/chat ─ D1 article/FAQ retrieval + optional Tavily search
+            │                   └─ Gemini → Groq → OpenRouter (only explicitly confirmed free configs)
+            ├─ POST /api/requests/prepare → preview only
+            ├─ POST /api/requests → consent + encryption + receipt
+            └─ POST /api/feedback
+
+/admin.html ─ signed admin session ─ /api/admin/* ─ D1 requests, FAQs, sync, usage
+Cloudflare Worker + static assets + D1 + daily Cron trigger
 ```
 
-The repository is Apache-2.0 licensed. Cloudflare and AI providers are hosted services, so the software is open source while the deployed service is not self-hosted. Free provider tiers are quota-limited and are not a promise of unlimited availability.
+The D1 schema is in [`migrations`](migrations/). API flow, data model, security boundaries, audit findings, and acceptance checklist are in [`docs/PROJECT_AUDIT_AND_ARCHITECTURE.md`](docs/PROJECT_AUDIT_AND_ARCHITECTURE.md). Public requests have only `chat_only` capability; service intake is a separate consent-gated API. Document generation/export, payments, education platform, voice/video, examinations, and general tool execution have no public endpoint.
 
-## Deploy from GitHub (free-tier setup)
+## Free service limits checked 2026-12-16
 
-1. Create a **public** GitHub repository and upload this project, keeping the root files and folders intact.
-2. Create a Cloudflare account on its Free plan. Do not enable Workers Paid or add billing for this setup.
-3. Create a D1 database named `ya-career-agent-usage`. Copy its database ID into `wrangler.jsonc`, replacing `REPLACE_WITH_CLOUDFLARE_D1_DATABASE_ID`.
-4. Create a Cloudflare API token with Workers Scripts edit and D1 edit for this account. In GitHub repository settings, add:
-   - Repository secret `CLOUDFLARE_API_TOKEN`.
-   - Repository variable `CLOUDFLARE_ACCOUNT_ID`.
-5. Add provider keys as **Worker secrets**, never as repository files or GitHub variables:
+Free tiers are shared across site visitors and may change; they are not unlimited guarantees. This repo must remain on no-billing accounts/plans:
+
+- Cloudflare Workers Free currently documents 100,000 Worker requests/day. D1 Free currently documents up to 5 million rows read/day, 100,000 rows written/day, 5 GB account storage, and 500 MB/database. Exceeding limits may cause failures until reset. See [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/), [Workers limits](https://developers.cloudflare.com/workers/platform/limits/), [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/), and [D1 limits](https://developers.cloudflare.com/d1/platform/limits/).
+- OpenRouter free models currently have $0 model pricing; official docs report a shared 50 free-model requests/day and 20/minute limit. Failed requests may count. The code accepts only `openrouter/free` or IDs ending in `:free`; it never routes to paid models. See [OpenRouter free models](https://openrouter.ai/collections/free-models).
+- Groq publishes rate limits per model/account. Exact limits must be read in the owner’s [Groq account](https://console.groq.com/docs/rate-limits); enable it only on a free account with billing disabled and confirm the selected model is included in that account’s free allowance.
+- Gemini API free model access and request quotas vary by model/project. Check the owner’s AI Studio account and current [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing) and [rate limits](https://ai.google.dev/gemini-api/docs/rate-limits). Keep project billing disabled. The API key itself does not prove free-tier eligibility.
+- Optional Tavily Researcher currently advertises 1,000 credits/month without a card; the app caps itself at 900 basic searches/month. Do not configure a paid/auto-upgrade account. See [Tavily pricing](https://www.tavily.com/pricing) and [credits docs](https://docs.tavily.com/documentation/api-credits).
+- Optional ntfy.sh notifications use a free public topic. Topics are public and the topic name acts like a password; use a random secret topic. Notifications carry a request reference/category only, not contact details. See [ntfy publish docs](https://docs.ntfy.sh/publish/).
+
+Cloudflare, Google, Groq, OpenRouter, Tavily, and ntfy hosted services are managed services, not all open-source. The application source is Apache-2.0; hosting/model/search free-tier eligibility and availability are controlled by those providers. The application’s caps prevent it from intentionally routing above configured ceilings, but account billing state is outside this code. Keep paid billing disabled with the provider.
+
+## Deploy on Cloudflare Free
+
+1. Fork/clone this public repository and use a Cloudflare account on the **Free** plan. Do not add a payment method or enable a paid plan.
+2. Create a D1 database named `ya-career-agent-usage`; copy its database ID into `wrangler.jsonc` instead of `REPLACE_WITH_CLOUDFLARE_D1_DATABASE_ID`.
+3. Add GitHub repository secret `CLOUDFLARE_API_TOKEN` scoped to Workers Scripts edit and D1 edit. Add repository variable `CLOUDFLARE_ACCOUNT_ID` for that same account.
+4. Create new free-tier-only model API keys (keys from Apps Script cannot be read back). Add only the provider secrets you intend to use:
 
    ```sh
    npx wrangler secret put GEMINI_API_KEY
@@ -37,49 +60,64 @@ The repository is Apache-2.0 licensed. Cloudflare and AI providers are hosted se
    npx wrangler secret put OPENROUTER_API_KEY
    ```
 
-   Use free-tier keys only. Keep Gemini's project unbilled and do not add credits/billing to Groq or OpenRouter. One provider key can run the chat; adding more enables fallback. Secret values cannot be copied from the old Apps Script project, so create new keys and revoke any key previously exposed in screenshots.
-6. Set the database ID before the first deploy. Ensure the Cloudflare account variable is set to the ID of the account that owns the D1 database. Push to `main` or run the GitHub Actions workflow manually. It applies the D1 migration, then publishes the Worker and static chat page. The resulting public URL is `https://ya-career-agent.<your-account-subdomain>.workers.dev`.
-7. Open the Worker URL and check `/healthz`. Then use a fresh private browser session to submit a question; check that the answer appears before changing Blogger.
-8. In Blogger's logged-in owner account, edit the existing chat iframe source to the Worker URL. Keep the existing sloth launcher, banner, and surrounding widget markup. Example:
+   Set the matching `*_FREE_TIER_CONFIRMED` variable to `true` only after confirming the account has billing disabled and the chosen model is free in that account. The application skips a provider unless both its key and confirmation are present. Gemini defaults to the currently documented `gemini-3.5-flash-lite`; Groq's model can be set to a model available to the free account; OpenRouter is restricted to `openrouter/free` or a model whose ID ends in `:free`.
+5. Create three random secrets and store them only in the Worker:
 
-   ```html
-   <iframe src="https://ya-career-agent.YOUR-SUBDOMAIN.workers.dev/" title="Youth Academy career and study guide"></iframe>
+   ```sh
+   npx wrangler secret put ADMIN_PASSWORD
+   npx wrangler secret put SESSION_SECRET
+   npx wrangler secret put REQUEST_ENCRYPTION_KEY
    ```
 
-   The Worker allows the configured Blogger origin to frame it. If Blogger later uses another public origin, add only that public site origin to `ALLOWED_EMBED_ORIGINS` in `wrangler.jsonc` and redeploy.
+   Use at least 20 random characters for `ADMIN_PASSWORD`, at least 32 characters for `SESSION_SECRET`, and exactly 32 random bytes encoded as base64 for `REQUEST_ENCRYPTION_KEY`. Keep a secure backup; losing the encryption key makes stored request payloads unreadable. Never paste these values into chat, Git, or screenshots.
+6. Optional: create a free Tavily Researcher key and set `TAVILY_API_KEY`; only set `TAVILY_FREE_TIER_CONFIRMED=true` after confirming the free plan has no payment method/auto-upgrade. The code caps use to 900 basic searches per month. Optional `NTFY_TOPIC` should be a long, random, unguessable topic; notifications are publicly readable by anyone who knows the topic.
+7. In GitHub, push to `main` or run **Actions → Deploy Youth Academy Career Agent → Run workflow**. CI runs checks/tests first; the deploy workflow applies D1 migrations and publishes the Worker. The first deployment is only possible after Cloudflare IDs, token, D1 ID, and provider/admin secrets are supplied.
+8. Open `https://ya-career-agent.<your-subdomain>.workers.dev/healthz` and verify `{ "ok": true }`. Check `/`, `/blogger-install.html`, and `/admin.html`. Sign in to admin at `/admin.html`, run a manual Blogger feed sync, and confirm provider statuses before installation.
+9. Use [`public/blogger-install.html`](public/blogger-install.html) for the exact snippet. In Blogger: **Layout → Add a Gadget → HTML/JavaScript**, paste the snippet with your Worker URL, save, and test the public Blogger site in a private/signed-out session. It adds only the sloth assistant and preserves the opportunity banner.
 
-## Free usage and privacy
+### Secrets and variables
 
-- Default overall cap: 135 incoming messages per Dhaka day. Provider attempt caps are separately conservative and configurable in `wrangler.jsonc`; adjust them only to match the current free limits on your actual accounts.
-- Free API quotas are shared by every visitor. A provider may rate-limit, change models, or stop offering a free tier. Failover can improve availability but cannot guarantee a response or eliminate all limits.
-- `openrouter/free` chooses among currently available free models and can vary in response quality. No paid fallback exists in this code.
-- D1 stores daily request counters only. Conversation history remains in the visitor's current page memory. The Worker sends prompts to the chosen provider and opportunity queries to DuckDuckGo; do not send passwords, identity numbers, payment data, or private documents.
-- Cloudflare's per-visitor binding is best-effort and may be approximate across edge locations. The D1 daily cap is the shared provider-spend safeguard; all configured models must remain on accounts with billing disabled to guarantee no paid use.
+| Name | Type | Required | Purpose |
+| --- | --- | --- | --- |
+| `CLOUDFLARE_API_TOKEN` | GitHub secret | deploy | Deploy Worker and D1 migrations. |
+| `CLOUDFLARE_ACCOUNT_ID` | GitHub variable | deploy | Cloudflare account that owns the Worker and D1. |
+| `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY` | Worker secrets | at least one | Provider keys; use free-only accounts and keep billing disabled. |
+| `*_FREE_TIER_CONFIRMED` | Worker variable | for each enabled provider | Explicit owner confirmation of account-side free eligibility. Defaults false. |
+| `ADMIN_PASSWORD` | Worker secret | yes | Admin login password. |
+| `SESSION_SECRET` | Worker secret | yes | HMAC signing secret for admin sessions (32+ characters). |
+| `REQUEST_ENCRYPTION_KEY` | Worker secret | yes | Base64-encoded 32-byte AES-GCM key for service-request payloads. |
+| `TAVILY_API_KEY` | Worker secret | optional | Optional free search provider key. |
+| `TAVILY_FREE_TIER_CONFIRMED` | Worker variable | optional | Owner confirms free account/no paid billing. Defaults false. |
+| `NTFY_TOPIC` | Worker secret | optional | Random private-ish topic name; ntfy topics are public. |
+| `CHAT_DAILY_LIMIT` and `*_DAILY_CAP` | Worker variables | optional | Conservative application protection caps. They are not upstream quota claims. |
+| `ALLOWED_EMBED_ORIGINS` | Worker variable | yes | Exact HTTPS Blogger origin(s) allowed to frame the app. |
+
+Cloudflare bindings (`CHAT_DB`, `VISITOR_LIMITER`, `REQUEST_LIMITER`, `ADMIN_LIMITER`) are declared in `wrangler.jsonc`. Do not set any paid-model route or automatic provider upgrade.
 
 ## Local development
 
-Requires Node.js 22 and Wrangler 4:
+Requires Node.js 22 or later. Wrangler is invoked with `npx` and does not add a runtime dependency.
 
 ```sh
-npm install --global wrangler
+npm run verify
 npx wrangler d1 create ya-career-agent-usage
-# Add the returned ID to wrangler.jsonc.
+# Put the returned database ID in wrangler.jsonc.
 npx wrangler d1 migrations apply ya-career-agent-usage --local
 npx wrangler dev
 ```
 
-Put local-only secrets in `.dev.vars` (already ignored by Git); never commit it. The production Worker requires `CHAT_DB`, configured provider secrets, and the rate limiter binding.
+Put local-only keys in `.dev.vars` (ignored by Git). For admin and request intake, configure `ADMIN_PASSWORD`, `SESSION_SECRET`, and `REQUEST_ENCRYPTION_KEY`. For model calls, configure a key and matching free-tier-confirmation variable. Never commit `.dev.vars`.
 
-## Configuration
+## Admin operations
 
-| Variable/secret | Purpose |
-| --- | --- |
-| `GEMINI_API_KEY` | Optional Gemini free-tier API key |
-| `GROQ_API_KEY` | Optional Groq free-tier API key |
-| `OPENROUTER_API_KEY` | Optional OpenRouter key for `openrouter/free` |
-| `GEMINI_MODEL`, `GROQ_MODEL`, `OPENROUTER_MODEL` | Optional model overrides; avoid paid models |
-| `CHAT_DAILY_LIMIT` | Overall incoming-message cap (default 135) |
-| `SITE_CONTEXT` | Approved business facts only |
-| `ALLOWED_EMBED_ORIGINS` | Comma-separated trusted public HTTPS origins allowed to frame the UI |
+- Open `/admin.html` at the Worker origin; the same-origin console is separate from the public chat.
+- Requests are created only after the visitor sees their summary, charge notice, privacy notice, and checks explicit confirmation. Admin may update status or securely delete payload data.
+- `/api/admin/knowledge/sync` is available through the authenticated console. A Cloudflare Cron Trigger also syncs daily at 03:00 UTC (09:00 Asia/Dhaka); sync is repeatable.
+- FAQ entries are managed in the console and become retrievable context. Provider order/caps are D1 settings; secrets and account-level free-tier confirmation remain Worker settings.
+- Service request payloads are encrypted at rest by the application. Retain the key securely. The daily retention task blanks encrypted payloads after 180 days and removes feedback after one year. D1 backups/Time Travel remain subject to Cloudflare Free limits; export the database regularly if you need an independent backup.
 
-For current free-tier models/quotas, confirm provider documentation before increasing limits. See [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing), [Groq rate limits](https://console.groq.com/docs/rate-limits), and [OpenRouter free models](https://openrouter.ai/collections/free-models/).
+## Verification and limits
+
+Run `npm run verify` before release. CI checks module syntax, API/security contracts, provider free-only routing, encryption/session behavior, migrations, and accessible-widget source. A successful local test suite cannot prove that the owner’s live free-tier keys work, that their Cloudflare project remains free, or that Blogger was updated. Those must be live-verified after account setup; this repository does not claim deployment until the Worker URL and anonymous live chat have been checked.
+
+The project does not store chat transcripts server-side, does not store visitor IP addresses in D1, and does not expose admin APIs to the public widget. For questions or service requests use [Youth Academy Contact](https://yaopportunities.blogspot.com/p/contact-us.html).

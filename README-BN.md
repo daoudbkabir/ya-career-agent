@@ -1,22 +1,37 @@
-# Youth Academy Career Agent — বাংলা সেটআপ
+# Youth Academy Career Agent — বাংলা নির্দেশিকা
 
-এটি Youth Academy visitor consultant-এর open-source code। Chat UI এবং API একই Cloudflare Worker থেকে serve হয়। ফলে visitor-এর Gmail/Chrome profile-এর উপর chat খোলা নির্ভর করে না; Google Apps Script URL-ও আর লাগে না।
+[Youth Academy](https://yaopportunities.blogspot.com)-এর জন্য ইংরেজি ও বাংলায় কাজ করা ওপেন-সোর্স career ও education chat assistant। Blogger সাইটে floating sloth launcher দেখায়। Chat ও API একই Cloudflare Worker origin থেকে চলে; visitor-কে Gmail দিয়ে sign in করতে হয় না এবং Google Drive/Apps Script-এ পাঠায় না।
 
-## কী আছে
+## V1-এর সুবিধা
 
-- বাংলা ও ইংরেজিতে scholarship/admission/job খোঁজা, CV ও motivation-letter draft, mock interview, tutoring, study plan ও career guidance।
-- Opportunity প্রশ্নে DuckDuckGo search এবং Youth Academy public RSS feed থেকে discovery তথ্য। চূড়ান্ত তথ্য official source-এ যাচাই করতে বলা হয়।
-- Free-provider fallback: Gemini Developer API → Groq → OpenRouter `openrouter/free`। কোনো paid-model fallback code-এ নেই। সব visitor একই provider free quota ভাগ করবে; তাই daily limit ও provider availability থাকবে।
-- Cloudflare D1-এ শুধু daily counter থাকে; visitor-এর message, IP বা chat history সংরক্ষণ হয় না। Chat history শুধু visitor-এর বর্তমান browser tab-এ থাকে।
-- আগের sloth chat UI-টাই Worker-এ serve হয়।
+- Anonymous বাংলা/ইংরেজি chat; উত্তর আসার সময় text stream হয়।
+- Desktop, tablet ও mobile-এর জন্য responsive floating sloth launcher, greeting bubble, open/close/minimize/expand এবং আলাদা chat panel।
+- নিরাপদ Markdown, source link, message time, copy, regenerate, helpful/not helpful, quick prompts, light/dark theme, conversation clear confirmation এবং retry।
+- Gemini, Groq ও OpenRouter-এর free configuration-এর মধ্যে failover। Provider চালু হবে কেবল API key এবং `*_FREE_TIER_CONFIRMED=true` থাকলে। কোনো paid model/fallback নেই।
+- Optional Tavily search default-এ বন্ধ; configure করলে app মাসে সর্বোচ্চ 900 basic search করে। Search বন্ধ/quota শেষ হলে assistant live search না থাকার কথা স্পষ্ট করে।
+- Blogger feed sync করে D1-এ article store/retrieve, duplicate এড়ানো, পরিবর্তিত post update, সফল full sync-এর পর missing/unpublished post inactive করা। প্রতিদিন sync এবং admin থেকে manual sync।
+- Service request-এর ক্ষেত্রে charge/privacy notice, review screen এবং আলাদা explicit checkbox; তারপর AES-GCM encrypted D1 record, unique reference, duplicate request protection, admin-only access, 180 দিন পর deletion।
+- Password-protected admin: request/status, article sync, FAQ, feedback, usage এবং provider order/limit।
 
-## GitHub ও free-tier deploy
+## Free plan-এর সীমা
 
-1. এই project-এর file-গুলো root-এ রেখে GitHub-এ **public repository** তৈরি/upload করো।
-2. Cloudflare Free account-এ Workers & Pages থেকে repository connect করো। Free plan-এই থাকো; billing/paid plan enable কোরো না।
-3. `ya-career-agent-usage` নামে D1 database তৈরি করে তার ID `wrangler.jsonc`-এ `REPLACE_WITH_CLOUDFLARE_D1_DATABASE_ID`-এর জায়গায় বসাও।
-4. সীমিত scope-এর Cloudflare API token বানিয়ে GitHub repository settings-এ secret `CLOUDFLARE_API_TOKEN` এবং variable `CLOUDFLARE_ACCOUNT_ID` যোগ করো।
-5. নতুন free-tier provider key Cloudflare Worker Secrets-এ দাও—কখনো repository বা Blogger HTML-এ নয়:
+Free plan মানে সীমাহীন নয়। Limit visitor-রা ভাগ করে নেয় এবং service provider পরিবর্তন করতে পারে।
+
+- Cloudflare Workers Free docs বর্তমানে 100,000 request/day বলে; D1 Free-তে দিনে 5M row read, 100,000 row write, account-জুড়ে 5 GB storage, database-প্রতি সর্বোচ্চ 500 MB। বেশি হলে request বন্ধ/ব্যর্থ হতে পারে। [Workers](https://developers.cloudflare.com/workers/platform/pricing/), [D1](https://developers.cloudflare.com/d1/platform/pricing/)
+- OpenRouter free model এখন 50 request/day এবং 20/minute shared cap; ব্যর্থ request-ও quota খরচ করতে পারে। শুধু `openrouter/free` বা `:free` model ID চলে। [Free models](https://openrouter.ai/collections/free-models)
+- Groq account ও model অনুযায়ী exact limit আলাদা; নিজের account dashboard-এ যাচাই করুন। Billing বন্ধ রেখে free account-এ নিশ্চিত না হয়ে provider চালু করবেন না। [Groq rate limits](https://console.groq.com/docs/rate-limits)
+- Gemini free model ও limit project/account অনুযায়ী। AI Studio-তে যাচাই করুন এবং billing বন্ধ রাখুন। [Pricing](https://ai.google.dev/gemini-api/docs/pricing), [Limits](https://ai.google.dev/gemini-api/docs/rate-limits)
+- Tavily free Researcher বর্তমানে মাসে 1,000 credits, card ছাড়া; app cap 900 search/month। Paid account বা auto-upgrade ব্যবহার করবেন না। [Tavily pricing](https://www.tavily.com/pricing)
+- Optional ntfy notification topic public; topic-টি random/long রাখুন। Message-এ শুধু request reference ও service category যায়। [ntfy](https://docs.ntfy.sh/publish/)
+
+Cloudflare, Gemini, Groq, OpenRouter, Tavily ও ntfy managed service; সবগুলো open-source নয়। App-এর code Apache-2.0। Free status account-এ নিশ্চিত করতে হবে; app limit দিলেও provider account billing বন্ধ করার কাজ app-এর হাতে নেই।
+
+## Cloudflare Free-এ deploy
+
+1. Cloudflare **Free** account ব্যবহার করুন; payment method/paid plan চালু করবেন না।
+2. `ya-career-agent-usage` নামে D1 তৈরি করে `wrangler.jsonc`-এ database ID বসান।
+3. GitHub repository secrets-এ `CLOUDFLARE_API_TOKEN` (Workers Scripts edit + D1 edit) এবং variable-এ `CLOUDFLARE_ACCOUNT_ID` দিন।
+4. যেসব free AI account ব্যবহার করবেন শুধু সেগুলোর নতুন API key Worker secret হিসেবে দিন:
 
    ```sh
    npx wrangler secret put GEMINI_API_KEY
@@ -24,15 +39,56 @@
    npx wrangler secret put OPENROUTER_API_KEY
    ```
 
-   পুরোনো Apps Script property থেকে key পড়া যাবে না; নতুন key বানাতে হবে। Gemini project-এ billing যুক্ত কোরো না; Groq/OpenRouter-এ credit কিনো না। Screenshot/chat-এ আগে key প্রকাশ হয়ে থাকলে সেটি revoke করে নতুন key দাও।
-6. `main` branch-এর GitHub Actions workflow চালাও। সেটি D1 migration ও Worker deploy করবে। Worker URL হবে `https://ya-career-agent.<cloudflare-subdomain>.workers.dev`। URL খুলে `/healthz` দেখো এবং Blogger পরিবর্তনের আগে নতুন private browser session-এ chat-এ প্রশ্ন করে উত্তর আসা যাচাই করো।
-7. Blogger-এর owner account-এ বর্তমান chat iframe-এর `src`-কে ওই Worker URL দিয়ে বদলাও। Sloth launcher, banner বা বাকি widget markup বদলাবে না।
+   প্রতিটি enabled provider-এর `*_FREE_TIER_CONFIRMED=true` কেবল account billing বন্ধ ও model free নিশ্চিত হলে দিন। Apps Script থেকে পুরোনো key বের করা যাবে না।
+5. Admin ও encrypted request-এর জন্য Worker secrets তৈরি করুন:
 
-## সীমা ও privacy
+   ```sh
+   npx wrangler secret put ADMIN_PASSWORD
+   npx wrangler secret put SESSION_SECRET
+   npx wrangler secret put REQUEST_ENCRYPTION_KEY
+   ```
 
-- Default-এ Dhaka দিনের সর্বোচ্চ 135টি incoming message। Free provider quota visitor-দের মধ্যে ভাগ হবে; সব attempt সফল হবে বা সারাক্ষণ free quota পাওয়া যাবে—এমন নিশ্চয়তা নেই।
-- Provider free tier বা model পরিবর্তন হতে পারে। OpenRouter-এর `openrouter/free` যেকোনো উপলব্ধ free model নিতে পারে, তাই answer-এর মান পরিবর্তিত হতে পারে।
-- D1-এ কেবল daily সংখ্যা জমা হবে। Prompt নির্বাচিত AI provider-এ এবং opportunity search DuckDuckGo-তে পাঠানো হয়। Password, পরিচয়পত্র নম্বর, payment details বা private documents পাঠাতে বলা যাবে না।
-- Free billing নিশ্চিত রাখতে provider account-এ billing/credits চালু কোরো না। Cloudflare-এও Free plan-এই থাকো।
+   Admin password-এ অন্তত 20 random character, session key-তে অন্তত 32 character দিন। Request encryption key হবে 32 random byte-এর base64 রূপ। Key নিরাপদে backup রাখুন; হারালে পুরোনো request পড়া যাবে না। Chat-এ বা Git-এ secret দেবেন না।
+6. Optional: Tavily free key `TAVILY_API_KEY` দিন; free account ও billing off নিশ্চিত করে তবেই `TAVILY_FREE_TIER_CONFIRMED=true` দিন। Optional `NTFY_TOPIC` random রাখুন।
+7. GitHub Actions-এ deploy workflow চালান। আগে CI, পরে D1 migration ও Worker deploy হবে।
+8. Worker URL-এর `/healthz`, `/`, `/admin.html` খুলুন। Admin login করে manual Blogger feed sync চালান।
+9. [`public/blogger-install.html`](public/blogger-install.html)-এর snippet-এ Worker URL বসিয়ে Blogger-এ **Layout → Add a Gadget → HTML/JavaScript**-এ paste করুন। এটি opportunity banner সরায় না। Private/signed-out browser-এ site test করুন।
 
-বিস্তারিত configuration, local run ও quota reference-এর জন্য [README.md](README.md) দেখো।
+## Environment variables
+
+| নাম | কাজ |
+| --- | --- |
+| `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY` | Worker secret হিসেবে provider API key |
+| `*_FREE_TIER_CONFIRMED` | Default false; free account ও billing বন্ধ নিশ্চিত হলে true |
+| `ADMIN_PASSWORD` | Admin console password secret |
+| `SESSION_SECRET` | Admin session HMAC secret |
+| `REQUEST_ENCRYPTION_KEY` | AES-GCM request encryption key (32 bytes, base64) |
+| `TAVILY_API_KEY` | Optional free web search secret |
+| `TAVILY_FREE_TIER_CONFIRMED` | Optional search free account confirmation |
+| `NTFY_TOPIC` | Optional notification topic secret; topic public |
+| `CHAT_DAILY_LIMIT`, `*_DAILY_CAP` | App-protection caps; provider quota-এর প্রতিশ্রুতি নয় |
+| `ALLOWED_EMBED_ORIGINS` | Exact public HTTPS Blogger origin |
+
+## Local check
+
+Node.js 22+ লাগবে:
+
+```sh
+npm run verify
+npx wrangler d1 migrations apply ya-career-agent-usage --local
+npx wrangler dev
+```
+
+Local secret `.dev.vars`-এ রাখুন; Git-এ commit করবেন না। Provider account test না করে `*_FREE_TIER_CONFIRMED` true করবেন না।
+
+## Admin কাজ
+
+- Worker-এর `/admin.html` খুলে `ADMIN_PASSWORD` secret দিয়ে sign in করুন।
+- Service request কেবল visitor review করে explicit checkbox দিলে জমা হয়। Admin status বদলাতে বা encrypted payload delete করতে পারেন।
+- Article feed প্রতিদিন 03:00 UTC / সকাল 9টা Dhaka time-এ sync হয়; Admin থেকে manual sync-ও করা যায়।
+- FAQ, feedback, usage, provider order/caps দেখা যায়। API key ও account billing browser-এ দেখা/পরিবর্তন হয় না।
+- D1-এ chat transcript রাখা হয় না। Service request payload 180 দিন পর মুছে যায়। Encryption key নিরাপদে backup রাখুন।
+
+## সৎ verification
+
+`npm run verify` syntax, API/security, provider routing, encryption/session এবং widget source checks চালায়। Local tests দিয়ে account free eligibility, live deployment, provider availability, আলাদা Gmail profile-এ live result, বা Blogger-এ snippet বসানো হয়েছে—এগুলো প্রমাণ হয় না। Live কাজ সম্পন্ন বলার আগে Worker URL ও anonymous chat হাতে পরীক্ষা করতে হবে।
