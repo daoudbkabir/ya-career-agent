@@ -1,0 +1,9 @@
+{
+  "name": "ya-career-agent",
+  "version": "1.0.0",
+  "private": false,
+  "type": "module",
+  "scripts": {
+    "check": "node --check src/index.js"
+  }
+}
