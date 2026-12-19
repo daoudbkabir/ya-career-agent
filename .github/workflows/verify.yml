@@ -9,13 +9,49 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Gitleaks CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=8.30.1
+          archive="gitleaks_${version}_linux_x64.tar.gz"
+          base_url="https://github.com/gitleaks/gitleaks/releases/download/v${version}"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+            "${base_url}/${archive}" --output "$RUNNER_TEMP/${archive}"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+            "${base_url}/gitleaks_${version}_checksums.txt" \
+            --output "$RUNNER_TEMP/gitleaks_checksums.txt"
+          (
+            cd "$RUNNER_TEMP"
+            grep " ${archive}$" gitleaks_checksums.txt | sha256sum --check --status
+          )
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          tar -xzf "$RUNNER_TEMP/${archive}" -C "$RUNNER_TEMP/gitleaks" gitleaks
+          "$RUNNER_TEMP/gitleaks/gitleaks" version
+      - name: Scan all fetched Git history with Gitleaks
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(git rev-parse --is-shallow-repository)" != "false" ]]; then
+            echo "Refusing to scan a shallow checkout; complete Git history is required." >&2
+            exit 1
+          fi
+          commit_count="$(git rev-list --all --count)"
+          if [[ ! "$commit_count" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Refusing to scan: no commits are reachable from fetched refs." >&2
+            exit 1
+          fi
+          # Fail before scanning if Git cannot enumerate every fetched commit patch.
+          git log --all -p --no-color >/dev/null
+          echo "Scanning all ${commit_count} commits reachable from fetched refs."
+          "$RUNNER_TEMP/gitleaks/gitleaks" git --redact --exit-code 2 --log-opts="--all"
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
       - run: npm ci
       - run: npm run verify
-      - uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
