@@ -3,7 +3,7 @@
 Date: 2026-12-16
 Repository target: `ya-career-agent` (existing public GitHub repository)
 
-> **Authoritative V1 status — 2026-12-22. Starting commit: `5a67572ebe6728a46db192cd4f87a21bad4abaa1`.** The Phase A and acceptance checklist sections later in this file are historical design notes; use this status matrix and repository tests for current implementation evidence. This audit batch adds bounded streaming JSON parsing, atomic request idempotency, explicit admin method contracts, provider model allowlists, D1 retention indexes, and read-only remote migration listing before a manually triggered migration. Local automated verification is recorded after the completed run below. No production deployment, live provider call, Blogger edit, or remote D1 mutation was performed.
+> **Authoritative V1 status — 2026-12-23. Starting commit: `5a67572ebe6728a46db192cd4f87a21bad4abaa1`.** The Phase A and acceptance checklist sections later in this file are historical design notes; use this status matrix and repository tests for current implementation evidence. Commit `54dc357` added bounded streaming JSON parsing, atomic request idempotency, explicit admin method contracts, provider model allowlists, and D1 retention indexes. The current migration inspection/deployment workflow is documented in README. Wrangler's migration-list command is not used for inspection because it initializes the remote ledger table; inspection instead uses read-only D1 SELECTs with a read-scoped token. No production deployment, live provider call, Blogger edit, or remote D1 mutation was performed.
 
 | Area | Current evidence | Status |
 | --- | --- | --- |
@@ -14,13 +14,13 @@ Repository target: `ya-career-agent` (existing public GitHub repository)
 | Admin/security | Exact method allowlist, same-origin/CSRF, signed 8-hour session, expiry, logout cookie clearing, minimum password policy, fail-closed rate-limit binding, request decryption and admin-only routes are source-reviewed/tested. Stateless logout clears the browser cookie; a stolen signed cookie remains valid until its 8-hour expiry. | Locally tested; Cloudflare binding and live admin flow unverified |
 | Blogger widget | Shadow DOM, responsive/reduced-motion/accessibility attributes and iframe source/origin and close/minimize/expand events have source/VM tests. | No real-browser or public Blogger test has been run |
 | D1 schema | SQL references were compared with migrations. Request idempotency and state constraints are present; migration `0003` adds retention/history indexes for scheduled deletion and ordered listing. Wrangler migration tracking makes the non-repeatable `0002` a one-time versioned migration. | Local SQLite migration tests only; remote migration history and data state remain unknown |
-| Deploy/D1 | Database UUID is still a placeholder. Workflow is manual-only, validates token/account/database ID, lists remote pending migrations read-only, applies migrations, then deploys only if migration succeeds. | Not ready to stage until owner supplies valid Cloudflare config and confirms target D1 history |
+| Deploy/D1 | Manual inspection and deploy workflows are implemented. Inspection uses read-only ledger queries and emits a database/revision/migration-content-bound fingerprint. Deploy requires explicit UUID/fingerprint/confirmation inputs, repeats the read, rejects mismatches, then applies migrations before Worker deploy. | Not ready to stage until owner configures separate read-only D1 and deployment tokens, a valid D1 UUID/account ID, and reviews the target's actual migration state |
 
 ### Current test evidence
 
-- `npm run verify`: passed locally on 2026-12-22; syntax checks passed and all 33 tests passed (0 failed).
+- `npm run verify`: passed locally on 2026-12-23; syntax checks passed and all 40 tests passed (0 failed), including offline migration fingerprint and approval-gate cases.
 - Gitleaks: GitHub Verify run #3 passed the full fetched Git-history scan at the starting commit. The local Gitleaks executable is not installed; the new commit must pass the repository's full-history CI scan before this batch is considered security-verified.
-- Real-browser, live provider, live Blogger and remote D1 checks: not run.
+- Real-browser, live provider, live Blogger and remote D1 checks: not run. D1 inspection workflow was not run against a remote database during implementation.
 
 The historical Phase A and subsequent architecture notes remain useful as design context, but do not treat their baseline findings as current behavior or their unchecked acceptance checklist as a current audit result.
 

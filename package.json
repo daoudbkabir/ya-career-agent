@@ -4,8 +4,10 @@
   "private": false,
   "type": "module",
   "scripts": {
-    "check": "node --check src/index.js && node --check src/admin.js && node --check src/security.js && node --check src/providers.js && node --check src/knowledge.js && node --check src/research.js && node --check public/index.js && node --check public/embed.js && node --check public/admin.js",
+    "check": "node --check src/index.js && node --check src/admin.js && node --check src/security.js && node --check src/providers.js && node --check src/knowledge.js && node --check src/research.js && node --check public/index.js && node --check public/embed.js && node --check public/admin.js && node --check scripts/d1-migration-gate.mjs",
     "test": "node --test",
+    "d1:inspect": "node scripts/d1-migration-gate.mjs inspect",
+    "d1:authorize": "node scripts/d1-migration-gate.mjs authorize",
     "verify": "npm run check && npm test"
   }
 }

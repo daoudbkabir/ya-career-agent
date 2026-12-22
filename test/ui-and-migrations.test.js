@@ -53,15 +53,22 @@ test('Blogger sync canonicalizes and updates articles, and only deactivates stal
     await assert.rejects(syncBlogger(db),/feed_http_503/);assert.equal([...db.articles.values()][0].status,'active');
   }finally{globalThis.fetch=original}
 });
-test('deployment workflow is manual-only and checks credentials/config before remote migrations',async()=>{
-  const [workflow,config]=await Promise.all([readFile(resolve(root,'.github/workflows/deploy.yml'),'utf8'),readFile(resolve(root,'wrangler.jsonc'),'utf8')]);
-  assert.match(workflow,/^  workflow_dispatch:/m);assert.doesNotMatch(workflow,/^  push:/m);
-  assert.ok(workflow.indexOf('Validate deployment configuration')<workflow.indexOf('Inspect pending D1 migrations (read-only)'));
-  assert.ok(workflow.indexOf('Inspect pending D1 migrations (read-only)')<workflow.indexOf('Apply D1 migrations'));
-  assert.ok(workflow.indexOf('Apply D1 migrations')<workflow.indexOf('Deploy Worker and chat interface'));
-  assert.match(workflow,/CLOUDFLARE_API_TOKEN is not configured/);assert.match(workflow,/CLOUDFLARE_ACCOUNT_ID is not configured/);assert.match(workflow,/valid D1 database UUID/);
-  assert.match(workflow,/d1 migrations list .*--remote/);assert.match(workflow,/d1 migrations apply .*--remote/);
-  assert.match(workflow,/REPLACE_WITH_CLOUDFLARE_D1_DATABASE_ID/);assert.match(config,/"database_name":\s*"ya-career-agent-usage"/);assert.match(config,/"migrations_dir":\s*"migrations"/);
+test('D1 inspection is read-only and deployment is manual, serialized, and fingerprint-gated',async()=>{
+  const [deploy,inspect,gate,config]=await Promise.all([
+    readFile(resolve(root,'.github/workflows/deploy.yml'),'utf8'),
+    readFile(resolve(root,'.github/workflows/inspect-d1.yml'),'utf8'),
+    readFile(resolve(root,'scripts/d1-migration-gate.mjs'),'utf8'),
+    readFile(resolve(root,'wrangler.jsonc'),'utf8'),
+  ]);
+  for(const workflow of [deploy,inspect]){assert.match(workflow,/^  workflow_dispatch:/m);assert.doesNotMatch(workflow,/^  push:/m);}
+  assert.match(inspect,/CLOUDFLARE_D1_READ_TOKEN/);assert.match(inspect,/npm run verify/);assert.match(inspect,/npm run d1:inspect/);
+  assert.doesNotMatch(inspect,/d1 migrations apply|wrangler@4 deploy|npm run d1:authorize/);
+  assert.match(gate,/SELECT name FROM sqlite_master/);assert.match(gate,/SELECT id, name FROM d1_migrations ORDER BY id/);assert.doesNotMatch(gate,/d1', 'migrations', 'apply|wrangler@4 deploy/);
+  assert.match(deploy,/approved_database_id/);assert.match(deploy,/migration_fingerprint/);assert.match(deploy,/APPROVE_D1_AND_WORKER_DEPLOY/);
+  assert.match(deploy,/concurrency:/);assert.match(deploy,/cancel-in-progress: false/);assert.match(deploy,/npm run verify/);
+  assert.ok(deploy.indexOf('Reinspect remote D1 and validate fingerprint-bound approval')<deploy.indexOf('Apply approved D1 migrations'));
+  assert.ok(deploy.indexOf('Apply approved D1 migrations')<deploy.indexOf('Deploy Worker and chat interface'));
+  assert.match(deploy,/d1 migrations apply .*--remote/);assert.match(config,/"database_name":\s*"ya-career-agent-usage"/);assert.match(config,/"migrations_dir":\s*"migrations"/);
 });
 test('admin page never embeds credentials and server-owned UI is noindex',async()=>{
   const [html,js]=await Promise.all(['public/admin.html','public/admin.js'].map(p=>readFile(resolve(root,p),'utf8')));

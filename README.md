@@ -51,7 +51,7 @@ Cloudflare, Google, Groq, OpenRouter, Tavily, and ntfy hosted services are manag
 
 1. Fork/clone this public repository and use a Cloudflare account on the **Free** plan. Do not add a payment method or enable a paid plan.
 2. Create a D1 database named `ya-career-agent-usage`; copy its database ID into `wrangler.jsonc` instead of `REPLACE_WITH_CLOUDFLARE_D1_DATABASE_ID`.
-3. Add GitHub repository secret `CLOUDFLARE_API_TOKEN` scoped to Workers Scripts edit and D1 edit. Add repository variable `CLOUDFLARE_ACCOUNT_ID` for that same account.
+3. Add GitHub repository secret `CLOUDFLARE_D1_READ_TOKEN` with read-only D1 access for inspection. Add repository secret `CLOUDFLARE_API_TOKEN` scoped to Workers Scripts edit and D1 edit for the deployment workflow only. Add repository variable `CLOUDFLARE_ACCOUNT_ID` for that same account.
 4. Create new provider keys (keys from Apps Script cannot be read back). Only enable them after checking the provider account has no billing or paid upgrade. Current adapter model IDs are Gemini `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, or `gemini-2.5-flash-lite`; Groq `openai/gpt-oss-20b` or `openai/gpt-oss-120b`; OpenRouter `openrouter/free` or a currently available ID ending in `:free`. The code rejects unlisted Gemini/Groq models and non-free OpenRouter IDs. Model/provider availability and free eligibility can change; account confirmation remains required.
 
    Add only the provider secrets you intend to use:
@@ -73,16 +73,19 @@ Cloudflare, Google, Groq, OpenRouter, Tavily, and ntfy hosted services are manag
 
    Use at least 20 random characters for `ADMIN_PASSWORD`, at least 32 characters for `SESSION_SECRET`, and exactly 32 random bytes encoded as base64 for `REQUEST_ENCRYPTION_KEY`. Keep a secure backup; losing the encryption key makes stored request payloads unreadable. Never paste these values into chat, Git, or screenshots.
 6. Optional: create a free Tavily Researcher key and set `TAVILY_API_KEY`; only set `TAVILY_FREE_TIER_CONFIRMED=true` after confirming the free plan has no payment method/auto-upgrade. The code caps use to 900 basic searches per month. Optional `NTFY_TOPIC` should be a long, random, unguessable topic; notifications are publicly readable by anyone who knows the topic.
-7. After reviewing the pending migration state and completing all owner-side configuration, run **Actions → Deploy Youth Academy Career Agent → Run workflow** manually. This workflow no longer runs on every push. A preflight rejects a missing Cloudflare token/account ID or a non-UUID/placeholder D1 ID before any remote operation. It then runs `wrangler d1 migrations list --remote` (read-only), applies pending migrations, and deploys the Worker only if that step succeeds. The workflow does not prove the target database belongs to the intended environment; verify the D1 UUID and migration list in Cloudflare before triggering it.
-8. Open `https://ya-career-agent.<your-subdomain>.workers.dev/healthz` and verify `{ "ok": true }`. Check `/`, `/blogger-install.html`, and `/admin.html`. Sign in to admin at `/admin.html`, run a manual Blogger feed sync, and confirm provider statuses before installation.
-9. Use [`public/blogger-install.html`](public/blogger-install.html) for the exact snippet. In Blogger: **Layout → Add a Gadget → HTML/JavaScript**, paste the snippet with your Worker URL, save, and test the public Blogger site in a private/signed-out session. It adds only the sloth assistant and preserves the opportunity banner.
+7. Run **Actions → Inspect D1 migration state → Run workflow**. It verifies the code, then uses Wrangler's JSON D1 query mode for read-only `sqlite_master` and `d1_migrations` SELECTs. Review the target UUID, repository migration files, remote applied/pending names, eligibility, and SHA-256 fingerprint in the job summary. Do not proceed if the state is blocked or unexpected. (Wrangler v4's `d1 migrations list` invokes `CREATE TABLE IF NOT EXISTS d1_migrations` before listing, so it is not used in this read-only workflow; see the [Wrangler implementation](https://github.com/cloudflare/workers-sdk/blob/main/packages/wrangler/src/d1/migrations/list.ts).)
+8. If the report is eligible, run **Actions → Deploy Youth Academy Career Agent → Run workflow** manually. Supply the exact database UUID and fingerprint from the inspection summary, then enter `APPROVE_D1_AND_WORKER_DEPLOY`. The deployment workflow runs verification again, re-reads the remote ledger, recomputes the fingerprint for the exact current Git revision, and refuses missing, stale, malformed, inconsistent, or mismatched approval before its first mutation. It then applies migrations and deploys in order. Inspection success alone does not apply migrations or deploy anything.
+9. If inspection reports an unknown/inconsistent state or fails to parse the read-only query result, stop and investigate manually. Do not run `migrations apply` to reconcile it. The fingerprint changes if the database UUID, remote applied state, repository revision, migration inventory, or migration contents change.
+10. Open `https://ya-career-agent.<your-subdomain>.workers.dev/healthz` and verify `{ "ok": true }`. Check `/`, `/blogger-install.html`, and `/admin.html`. Sign in to admin at `/admin.html`, run a manual Blogger feed sync, and confirm provider statuses before installation.
+11. Use [`public/blogger-install.html`](public/blogger-install.html) for the exact snippet. In Blogger: **Layout → Add a Gadget → HTML/JavaScript**, paste the snippet with your Worker URL, save, and test the public Blogger site in a private/signed-out session. It adds only the sloth assistant and preserves the opportunity banner.
 
 ### Secrets and variables
 
 | Name | Type | Required | Purpose |
 | --- | --- | --- | --- |
-| `CLOUDFLARE_API_TOKEN` | GitHub secret | deploy | Deploy Worker and D1 migrations. |
-| `CLOUDFLARE_ACCOUNT_ID` | GitHub variable | deploy | Cloudflare account that owns the Worker and D1. |
+| `CLOUDFLARE_D1_READ_TOKEN` | GitHub secret | inspection | Read-only D1 inspection; must not include edit/deploy permissions. |
+| `CLOUDFLARE_API_TOKEN` | GitHub secret | deploy | D1 edit and Worker Scripts edit, used only after fingerprint approval. |
+| `CLOUDFLARE_ACCOUNT_ID` | GitHub variable | inspection and deploy | Cloudflare account that owns the Worker and D1. |
 | `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY` | Worker secrets | at least one | Provider keys; use free-only accounts and keep billing disabled. |
 | `*_FREE_TIER_CONFIRMED` | Worker variable | for each enabled provider | Explicit owner confirmation of account-side free eligibility. Defaults false. |
 | `ADMIN_PASSWORD` | Worker secret | yes | Admin login password. |

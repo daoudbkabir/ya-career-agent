@@ -1,10 +1,27 @@
 name: Deploy Youth Academy Career Agent
+run-name: Deploy approved D1 state on ${{ github.ref_name }}
 on:
   workflow_dispatch:
+    inputs:
+      approved_database_id:
+        description: Exact D1 UUID from a successful read-only inspection
+        required: true
+        type: string
+      migration_fingerprint:
+        description: Exact 64-character fingerprint from that inspection
+        required: true
+        type: string
+      confirmation:
+        description: Enter APPROVE_D1_AND_WORKER_DEPLOY after reviewing the inspection
+        required: true
+        type: string
 permissions:
   contents: read
+concurrency:
+  group: ya-career-agent-worker-deploy
+  cancel-in-progress: false
 jobs:
-  verify:
+  deploy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -14,44 +31,15 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run verify
-  deploy:
-    needs: verify
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Validate deployment configuration
-        shell: bash
+      - name: Reinspect remote D1 and validate fingerprint-bound approval
+        run: npm run d1:authorize
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$CLOUDFLARE_API_TOKEN" ]]; then
-            echo "CLOUDFLARE_API_TOKEN is not configured; refusing to run remote operations." >&2
-            exit 1
-          fi
-          if [[ -z "$CLOUDFLARE_ACCOUNT_ID" ]]; then
-            echo "CLOUDFLARE_ACCOUNT_ID is not configured; refusing to run remote operations." >&2
-            exit 1
-          fi
-          if grep -q 'REPLACE_WITH_CLOUDFLARE_D1_DATABASE_ID' wrangler.jsonc; then
-            echo "wrangler.jsonc still has a placeholder D1 database ID; refusing to run remote operations." >&2
-            exit 1
-          fi
-          database_id="$(sed -nE 's/.*"database_id"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' wrangler.jsonc)"
-          if [[ ! "$database_id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
-            echo "wrangler.jsonc does not contain a valid D1 database UUID; refusing to run remote operations." >&2
-            exit 1
-          fi
-      - name: Inspect pending D1 migrations (read-only)
-        run: npx --yes wrangler@4 d1 migrations list ya-career-agent-usage --remote
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-      - name: Apply D1 migrations
+          APPROVED_D1_DATABASE_ID: ${{ inputs.approved_database_id }}
+          APPROVED_MIGRATION_FINGERPRINT: ${{ inputs.migration_fingerprint }}
+          DEPLOYMENT_CONFIRMATION: ${{ inputs.confirmation }}
+      - name: Apply approved D1 migrations
         run: npx --yes wrangler@4 d1 migrations apply ya-career-agent-usage --remote
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
