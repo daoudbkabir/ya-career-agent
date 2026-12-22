@@ -3,21 +3,28 @@
 Date: 2026-12-16
 Repository target: `ya-career-agent` (existing public GitHub repository)
 
-> **Current implementation checkpoint — 2026-12-22.** The Phase A observations below describe the original `c3a8a11` baseline and are historical; they are superseded by the V1 implementation in later commits. The starting verification baseline for this batch was `20dfe03` (`Fix Gitleaks full-history verification`). The final local run at this checkpoint passed `npm run verify` (26 tests). This batch fixes and tests iframe close/expand synchronization, validates both directions of iframe messaging, adds deterministic feed/provider/admin/config regression tests, forwards bounded upstream `Retry-After` hints, and makes Cloudflare deployment manual-only with a fail-closed preflight. No production deployment or remote migration was run. The D1 ID remains a placeholder and remote migration history is not verified; see the status matrix below.
+> **Authoritative V1 status — 2026-12-22. Starting commit: `5a67572ebe6728a46db192cd4f87a21bad4abaa1`.** The Phase A and acceptance checklist sections later in this file are historical design notes; use this status matrix and repository tests for current implementation evidence. This audit batch adds bounded streaming JSON parsing, atomic request idempotency, explicit admin method contracts, provider model allowlists, D1 retention indexes, and read-only remote migration listing before a manually triggered migration. Local automated verification is recorded after the completed run below. No production deployment, live provider call, Blogger edit, or remote D1 mutation was performed.
 
 | Area | Current evidence | Status |
 | --- | --- | --- |
-| Chat/API | Worker validation, capability restrictions, streaming response and no-provider behavior have deterministic tests in `test/worker.test.js`. External model availability is not live-tested. | Implemented and locally tested; live provider setup blocked |
-| Provider routing | Free-only confirmations and paid OpenRouter model rejection have tests in `test/security.test.js`; live account quotas/billing state are outside code. | Implemented and locally tested; owner confirmation required |
-| Knowledge/research | Mock Blogger feed fixture tests cover canonical URL normalization, script removal, changed-content updates, idempotent repeat, complete-feed stale deactivation and preservation on failed sync. Optional Tavily is disabled by default and live calls are not run by `npm test`. | Sync locally tested; live Blogger/search unverified |
-| Service requests/privacy | Separate prepare/confirm flow, encryption, idempotency and safe payload validation are tested. Live D1 retention execution is not verified. | Implemented and locally tested; remote storage blocked |
-| Admin/security | Signed sessions, CSRF/origin checks and unauthorized route behavior have tests. Live Cloudflare rate-limit binding behavior is not exercised locally. | Implemented and locally tested; production configuration unverified |
-| Blogger widget | Shadow DOM, responsive/reduced-motion/accessibility source checks plus message source/origin and close/minimize/expand behavior tests. Blogger installation itself is not verified. | Implemented and locally tested; live install blocked |
-| Deploy/D1 | `wrangler.jsonc` still has `REPLACE_WITH_CLOUDFLARE_D1_DATABASE_ID`. The canceled GitHub deploy run's `wrangler d1 migrations apply ... --remote` step reported missing `CLOUDFLARE_API_TOKEN`; the Worker deploy step did not run. Remote migration history was not queried. The deploy workflow is now manual-only and preflights config before migration. | Blocked; do not deploy until remote state is established |
+| Chat/API | Public chat requires exact same-origin POST, `chat_only`, bounded streaming JSON (20 KB), message/history limits, and has deterministic fallback/stream/error tests. | Implemented; locally tested with provider mocks; live models unverified |
+| Provider routing | Gemini, Groq and OpenRouter use OpenAI-compatible chat streaming; exact Gemini/Groq model allowlists, OpenRouter free IDs, explicit account confirmation and application caps are enforced. Provider eligibility and billing remain account-controlled. | Locally tested; owner must verify no-billing account settings before enabling |
+| Knowledge/research | Blogger feed normalization, canonical dedupe, updates, idempotent repeats, and stale deactivation after complete sync are fixture-tested. Optional Tavily remains disabled unless separately confirmed. | Mocked/local only; Blogger and Tavily are not live-tested |
+| Service requests/privacy | Prepare/confirm consent, AES-GCM storage, missing-key fail-closed, unique idempotency key, atomic conflict handling, receipt and retention are tested. | Locally tested against fake D1 and SQLite migrations; remote D1 unverified |
+| Admin/security | Exact method allowlist, same-origin/CSRF, signed 8-hour session, expiry, logout cookie clearing, minimum password policy, fail-closed rate-limit binding, request decryption and admin-only routes are source-reviewed/tested. Stateless logout clears the browser cookie; a stolen signed cookie remains valid until its 8-hour expiry. | Locally tested; Cloudflare binding and live admin flow unverified |
+| Blogger widget | Shadow DOM, responsive/reduced-motion/accessibility attributes and iframe source/origin and close/minimize/expand events have source/VM tests. | No real-browser or public Blogger test has been run |
+| D1 schema | SQL references were compared with migrations. Request idempotency and state constraints are present; migration `0003` adds retention/history indexes for scheduled deletion and ordered listing. Wrangler migration tracking makes the non-repeatable `0002` a one-time versioned migration. | Local SQLite migration tests only; remote migration history and data state remain unknown |
+| Deploy/D1 | Database UUID is still a placeholder. Workflow is manual-only, validates token/account/database ID, lists remote pending migrations read-only, applies migrations, then deploys only if migration succeeds. | Not ready to stage until owner supplies valid Cloudflare config and confirms target D1 history |
 
-The historical Phase A and subsequent architecture notes remain useful as design context, but current behavior and verification claims should be taken from the source, tests, and checkpoint above.
+### Current test evidence
 
-## Phase A — Repository audit
+- `npm run verify`: passed locally on 2026-12-22; syntax checks passed and all 33 tests passed (0 failed).
+- Gitleaks: GitHub Verify run #3 passed the full fetched Git-history scan at the starting commit. The local Gitleaks executable is not installed; the new commit must pass the repository's full-history CI scan before this batch is considered security-verified.
+- Real-browser, live provider, live Blogger and remote D1 checks: not run.
+
+The historical Phase A and subsequent architecture notes remain useful as design context, but do not treat their baseline findings as current behavior or their unchecked acceptance checklist as a current audit result.
+
+## Phase A — Historical repository audit of commit c3a8a11 (superseded)
 
 ### Existing repository state
 
@@ -154,7 +161,7 @@ There is deliberately no public generate/export-document, payment, voice/video, 
 - Gemini model pricing and free-tier eligibility/limits are model/account dependent. We did not find an authoritative stable quota number to hard-code in this audit; check the owner's AI Studio project and official [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing) and [rate limits](https://ai.google.dev/gemini-api/docs/rate-limits) before enabling it. Never enable billing.
 - These hosting/model services are proprietary managed services with free tiers, not all open-source. Application source remains Apache-2.0. “Free” means no mandatory payment for included usage; limits and eligibility still apply.
 
-### Acceptance checklist
+### Original V1 design checklist (historical; current findings are in the authoritative status above)
 
 - [ ] Accessible, responsive floating sloth launcher and chat panel works when anonymous and under distinct Gmail profiles; no Drive or sign-in redirect.
 - [ ] Bangla/English chat, prompts, conversation continuity, message timestamp, safe Markdown/link display, copy, regenerate, feedback, clear confirmation, retries, errors, theme, focus and reduced-motion support.

@@ -8,8 +8,8 @@ The public chat can help visitors understand Youth Academy's public services, di
 
 - Anonymous, session-based English and Bangla chat with streamed answers from configured free-tier providers.
 - Accessible responsive Blogger launcher with sloth avatar, greeting, open/close/minimize/expand controls, and a separate chat iframe.
-- Markdown subset with safe escaping, source links, message timestamps, copy/regenerate, helpful/unhelpful feedback, quick prompts, theme toggle, clear-confirmation, and retry handling.
-- Provider adapter for Gemini Developer API, Groq, and OpenRouter free models. Provider order and protective caps are admin-configurable. No paid model route or billing activation is included.
+- Markdown subset with safe escaping, source links, message timestamps, copy/regenerate, helpful/unhelpful feedback, quick prompts, theme toggle, clear-confirmation, response cancellation, and retry handling.
+- Provider adapters for Gemini Developer API, Groq and OpenRouter. Gemini and Groq model IDs are allowlisted; OpenRouter accepts only its free router or `:free` model IDs. Every provider also requires an explicit owner free-tier confirmation and app-side request caps. Those controls cannot inspect account billing; leave provider billing disabled.
 - Optional Tavily web-search adapter, disabled by default and limited by an application monthly cap. When disabled/exhausted, the agent says live search is unavailable.
 - Blogger published feed ingestion, idempotent updates, stale article deactivation after a successful full sync, relevant article/FAQ retrieval, and daily scheduled plus authenticated manual synchronization.
 - Confirmed service request intake with minimum fields, charges/privacy notice, explicit separate confirmation, D1 idempotency key, AES-GCM encrypted payload, unique receipt reference, 180-day deletion, and admin-only review. Optional ntfy notification contains only reference and category.
@@ -52,7 +52,9 @@ Cloudflare, Google, Groq, OpenRouter, Tavily, and ntfy hosted services are manag
 1. Fork/clone this public repository and use a Cloudflare account on the **Free** plan. Do not add a payment method or enable a paid plan.
 2. Create a D1 database named `ya-career-agent-usage`; copy its database ID into `wrangler.jsonc` instead of `REPLACE_WITH_CLOUDFLARE_D1_DATABASE_ID`.
 3. Add GitHub repository secret `CLOUDFLARE_API_TOKEN` scoped to Workers Scripts edit and D1 edit. Add repository variable `CLOUDFLARE_ACCOUNT_ID` for that same account.
-4. Create new free-tier-only model API keys (keys from Apps Script cannot be read back). Add only the provider secrets you intend to use:
+4. Create new provider keys (keys from Apps Script cannot be read back). Only enable them after checking the provider account has no billing or paid upgrade. Current adapter model IDs are Gemini `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, or `gemini-2.5-flash-lite`; Groq `openai/gpt-oss-20b` or `openai/gpt-oss-120b`; OpenRouter `openrouter/free` or a currently available ID ending in `:free`. The code rejects unlisted Gemini/Groq models and non-free OpenRouter IDs. Model/provider availability and free eligibility can change; account confirmation remains required.
+
+   Add only the provider secrets you intend to use:
 
    ```sh
    npx wrangler secret put GEMINI_API_KEY
@@ -60,8 +62,8 @@ Cloudflare, Google, Groq, OpenRouter, Tavily, and ntfy hosted services are manag
    npx wrangler secret put OPENROUTER_API_KEY
    ```
 
-   Set the matching `*_FREE_TIER_CONFIRMED` variable to `true` only after confirming the account has billing disabled and the chosen model is free in that account. The application skips a provider unless both its key and confirmation are present. Gemini defaults to the currently documented `gemini-3.5-flash-lite`; Groq's model can be set to a model available to the free account; OpenRouter is restricted to `openrouter/free` or a model whose ID ends in `:free`.
-5. Create three random secrets and store them only in the Worker:
+   Set the matching `*_FREE_TIER_CONFIRMED` variable to `true` only after confirming the account has billing disabled and the selected model is available on the account's free tier. The application skips a provider unless both its key and confirmation are present. This flag is an owner attestation, not an API-level billing lock.
+5. Create the admin password with at least 20 characters and store it only in the Worker. The admin login fails closed if the password/session secret is weak or the Cloudflare `ADMIN_LIMITER` binding is absent. Create the signing/encryption secrets separately:
 
    ```sh
    npx wrangler secret put ADMIN_PASSWORD
@@ -71,7 +73,7 @@ Cloudflare, Google, Groq, OpenRouter, Tavily, and ntfy hosted services are manag
 
    Use at least 20 random characters for `ADMIN_PASSWORD`, at least 32 characters for `SESSION_SECRET`, and exactly 32 random bytes encoded as base64 for `REQUEST_ENCRYPTION_KEY`. Keep a secure backup; losing the encryption key makes stored request payloads unreadable. Never paste these values into chat, Git, or screenshots.
 6. Optional: create a free Tavily Researcher key and set `TAVILY_API_KEY`; only set `TAVILY_FREE_TIER_CONFIRMED=true` after confirming the free plan has no payment method/auto-upgrade. The code caps use to 900 basic searches per month. Optional `NTFY_TOPIC` should be a long, random, unguessable topic; notifications are publicly readable by anyone who knows the topic.
-7. After reviewing the pending migration state and completing all owner-side configuration, run **Actions → Deploy Youth Academy Career Agent → Run workflow** manually. This workflow no longer runs on every push. A preflight rejects a missing Cloudflare token/account ID or the placeholder D1 ID before it can attempt a remote migration. The first deployment still requires valid Cloudflare IDs, token, D1 ID, and provider/admin secrets.
+7. After reviewing the pending migration state and completing all owner-side configuration, run **Actions → Deploy Youth Academy Career Agent → Run workflow** manually. This workflow no longer runs on every push. A preflight rejects a missing Cloudflare token/account ID or a non-UUID/placeholder D1 ID before any remote operation. It then runs `wrangler d1 migrations list --remote` (read-only), applies pending migrations, and deploys the Worker only if that step succeeds. The workflow does not prove the target database belongs to the intended environment; verify the D1 UUID and migration list in Cloudflare before triggering it.
 8. Open `https://ya-career-agent.<your-subdomain>.workers.dev/healthz` and verify `{ "ok": true }`. Check `/`, `/blogger-install.html`, and `/admin.html`. Sign in to admin at `/admin.html`, run a manual Blogger feed sync, and confirm provider statuses before installation.
 9. Use [`public/blogger-install.html`](public/blogger-install.html) for the exact snippet. In Blogger: **Layout → Add a Gadget → HTML/JavaScript**, paste the snippet with your Worker URL, save, and test the public Blogger site in a private/signed-out session. It adds only the sloth assistant and preserves the opportunity banner.
 
@@ -118,6 +120,6 @@ Put local-only keys in `.dev.vars` (ignored by Git). For admin and request intak
 
 ## Verification and limits
 
-Run `npm run verify` before release. CI checks module syntax, API/security contracts, provider free-only routing, encryption/session behavior, migrations, and accessible-widget source. A successful local test suite cannot prove that the owner’s live free-tier keys work, that their Cloudflare project remains free, or that Blogger was updated. Those must be live-verified after account setup; this repository does not claim deployment until the Worker URL and anonymous live chat have been checked.
+Run `npm run verify` before release. CI checks module syntax, API/security contracts, provider model allowlists and confirmation gates, encryption/session behavior, migration/query schema assumptions, and widget source/message behavior. Automated widget checks use a VM; they are not a real browser test. A successful local suite cannot prove that live keys work, that provider or Cloudflare accounts remain free, that the target D1 is correct, or that Blogger was updated. This repository does not claim deployment until the Worker URL and anonymous live chat have been checked.
 
 The project does not store chat transcripts server-side, does not store visitor IP addresses in D1, and does not expose admin APIs to the public widget. For questions or service requests use [Youth Academy Contact](https://yaopportunities.blogspot.com/p/contact-us.html).

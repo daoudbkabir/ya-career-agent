@@ -11,8 +11,8 @@ test('Blogger launcher and chat include responsive, accessible, anonymous contro
   const [embed,css,html,js]=await Promise.all(['public/embed.js','public/embed.css','public/index.html','public/index.js'].map(p=>readFile(resolve(root,p),'utf8')));
   assert.match(embed,/attachShadow/);assert.match(embed,/aria-expanded/);assert.match(embed,/event\.source!==frame\.contentWindow/);assert.match(embed,/event\.origin!==origin/);assert.match(embed,/iframe/);assert.match(embed,/script\.dataset\.workerUrl/);
   assert.match(css,/@media\(max-width:520px\)/);assert.match(css,/prefers-reduced-motion/);assert.match(css,/wave/);
-  assert.match(html,/id="messages" aria-live="polite"/);assert.match(html,/id="close"/);assert.match(html,/id="theme"/);assert.match(html,/id="request-open"/);assert.match(html,/id="req-consent"/);assert.match(html,/id="clear"/);
-  assert.match(js,/sessionStorage/);assert.match(js,/readSse/);assert.match(js,/function markdown/);assert.match(js,/textContent=content/);assert.match(js,/function regenerate/);assert.match(js,/aria-pressed/);assert.match(js,/requestId:crypto\.randomUUID/);assert.match(js,/new URL\(document\.referrer\)\.origin/);assert.match(js,/event\.source!==window\.parent/);assert.match(js,/event\.origin!==parentOrigin/);assert.doesNotMatch(js,/postMessage\([^;]+,\s*['"]\*['"]\)|google\.script\.run|drive\.google\.com|accounts\.google\.com/);
+  assert.match(html,/id="messages" aria-live="polite"/);assert.match(html,/id="close"/);assert.match(html,/id="theme"/);assert.match(html,/id="request-open"/);assert.match(html,/id="req-consent"/);assert.match(html,/id="clear"/);assert.match(html,/id="stop" type="button" hidden/);
+  assert.match(js,/sessionStorage/);assert.match(js,/readSse/);assert.match(js,/AbortController/);assert.match(js,/activeController\?\.abort\(\)/);assert.match(js,/function markdown/);assert.match(js,/textContent=content/);assert.match(js,/function regenerate/);assert.match(js,/aria-pressed/);assert.match(js,/requestId:crypto\.randomUUID/);assert.match(js,/new URL\(document\.referrer\)\.origin/);assert.match(js,/event\.source!==window\.parent/);assert.match(js,/event\.origin!==parentOrigin/);assert.match(js,/function closeRequestDialog/);assert.match(js,/e\.shiftKey&&document\.activeElement===first/);assert.match(js,/requestOpener\.focus\(\)/);assert.doesNotMatch(js,/postMessage\([^;]+,\s*['"]\*['"]\)|google\.script\.run|drive\.google\.com|accounts\.google\.com/);
 });
 test('widget accepts only the iframe origin and handles close, minimize and expand messages',async()=>{
   const source=await readFile(resolve(root,'public/embed.js'),'utf8');
@@ -56,8 +56,11 @@ test('Blogger sync canonicalizes and updates articles, and only deactivates stal
 test('deployment workflow is manual-only and checks credentials/config before remote migrations',async()=>{
   const [workflow,config]=await Promise.all([readFile(resolve(root,'.github/workflows/deploy.yml'),'utf8'),readFile(resolve(root,'wrangler.jsonc'),'utf8')]);
   assert.match(workflow,/^  workflow_dispatch:/m);assert.doesNotMatch(workflow,/^  push:/m);
-  assert.ok(workflow.indexOf('Validate deployment configuration')<workflow.indexOf('Apply D1 migrations'));
-  assert.match(workflow,/CLOUDFLARE_API_TOKEN is not configured/);assert.match(workflow,/CLOUDFLARE_ACCOUNT_ID is not configured/);
+  assert.ok(workflow.indexOf('Validate deployment configuration')<workflow.indexOf('Inspect pending D1 migrations (read-only)'));
+  assert.ok(workflow.indexOf('Inspect pending D1 migrations (read-only)')<workflow.indexOf('Apply D1 migrations'));
+  assert.ok(workflow.indexOf('Apply D1 migrations')<workflow.indexOf('Deploy Worker and chat interface'));
+  assert.match(workflow,/CLOUDFLARE_API_TOKEN is not configured/);assert.match(workflow,/CLOUDFLARE_ACCOUNT_ID is not configured/);assert.match(workflow,/valid D1 database UUID/);
+  assert.match(workflow,/d1 migrations list .*--remote/);assert.match(workflow,/d1 migrations apply .*--remote/);
   assert.match(workflow,/REPLACE_WITH_CLOUDFLARE_D1_DATABASE_ID/);assert.match(config,/"database_name":\s*"ya-career-agent-usage"/);assert.match(config,/"migrations_dir":\s*"migrations"/);
 });
 test('admin page never embeds credentials and server-owned UI is noindex',async()=>{
@@ -92,10 +95,18 @@ test('D1 migrations apply cleanly and preserve aggregate usage when upgraded',as
     db.exec(await readFile(resolve(root,'migrations/0001_usage.sql'),'utf8'));
     db.prepare('INSERT INTO daily_usage(day,provider,calls) VALUES(?,?,?)').run('2026-12-16','all',17);
     db.exec(await readFile(resolve(root,'migrations/0002_v1.sql'),'utf8'));
+    db.exec(await readFile(resolve(root,'migrations/0003_retention_indexes.sql'),'utf8'));
     const migrated=db.prepare('SELECT day,provider,attempts,successes,failures FROM daily_usage').get();
     assert.deepEqual({...migrated},{day:'2026-12-16',provider:'all',attempts:17,successes:0,failures:0});
     const cols=db.prepare('PRAGMA table_info(service_requests)').all().map(x=>x.name);
     assert.ok(cols.includes('idempotency_key'));assert.ok(cols.includes('encrypted_payload'));
+    for(const table of ['service_requests','knowledge_articles','sync_runs','feedback','faqs','settings','admin_audit','monthly_usage','daily_usage'])assert.ok(db.prepare(`PRAGMA table_info(${table})`).all().length>0,`missing columns for ${table}`);
+    const requestIndexes=db.prepare('PRAGMA index_list(service_requests)').all();
+    assert.ok(requestIndexes.some(index=>index.unique&&db.prepare(`PRAGMA index_info(${index.name})`).all().some(column=>column.name==='idempotency_key')),'idempotency key must be unique');
+    assert.ok(requestIndexes.some(index=>db.prepare(`PRAGMA index_info(${index.name})`).all().some(column=>column.name==='status')),'request status index missing');
+    assert.ok(cols.includes('delete_after'),'service request retention timestamp missing');
+    for(const [table,indexName] of [['service_requests','idx_requests_retention'],['feedback','idx_feedback_created'],['sync_runs','idx_sync_runs_started'],['admin_audit','idx_admin_audit_created']])assert.ok(db.prepare(`PRAGMA index_list(${table})`).all().some(index=>index.name===indexName),`missing retention/history index ${indexName}`);
+    assert.throws(()=>db.prepare("INSERT INTO service_requests(reference,idempotency_key,category,encrypted_payload,payload_iv,status,consent_version,created_at,updated_at,delete_after) VALUES('r1','same','other','cipher','iv','invalid','v','t','t','t')").run());
     const tables=db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(x=>x.name);
     for(const required of ['knowledge_articles','sync_runs','service_requests','feedback','faqs','settings','admin_audit','monthly_usage'])assert.ok(tables.includes(required),`missing ${required}`);
   }finally{db.close()}

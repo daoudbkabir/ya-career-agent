@@ -1,8 +1,8 @@
 import { json, sha256Hex } from './security.js';
 
 const PROVIDER_DEFS = [
-  { id: 'gemini', key: 'GEMINI_API_KEY', modelKey: 'GEMINI_MODEL', endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', defaultModel: 'gemini-3.5-flash-lite', freeModel: m => /^gemini-(?:3\.5-flash-lite|2\.5-flash-lite|2\.5-flash)$/i.test(m), enabledKey: 'GEMINI_FREE_TIER_CONFIRMED' },
-  { id: 'groq', key: 'GROQ_API_KEY', modelKey: 'GROQ_MODEL', endpoint: 'https://api.groq.com/openai/v1/chat/completions', defaultModel: 'openai/gpt-oss-20b', freeModel: m => /^[a-z0-9._/-]+$/i.test(m), enabledKey: 'GROQ_FREE_TIER_CONFIRMED' },
+  { id: 'gemini', key: 'GEMINI_API_KEY', modelKey: 'GEMINI_MODEL', endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', defaultModel: 'gemini-3.5-flash-lite', freeModel: m => new Set(['gemini-3.5-flash-lite','gemini-3.1-flash-lite','gemini-2.5-flash-lite']).has(m.toLowerCase()), enabledKey: 'GEMINI_FREE_TIER_CONFIRMED' },
+  { id: 'groq', key: 'GROQ_API_KEY', modelKey: 'GROQ_MODEL', endpoint: 'https://api.groq.com/openai/v1/chat/completions', defaultModel: 'openai/gpt-oss-20b', freeModel: m => new Set(['openai/gpt-oss-20b','openai/gpt-oss-120b']).has(m.toLowerCase()), enabledKey: 'GROQ_FREE_TIER_CONFIRMED' },
   { id: 'openrouter', key: 'OPENROUTER_API_KEY', modelKey: 'OPENROUTER_MODEL', endpoint: 'https://openrouter.ai/api/v1/chat/completions', defaultModel: 'openrouter/free', freeModel: m => m === 'openrouter/free' || /:free$/i.test(m), enabledKey: 'OPENROUTER_FREE_TIER_CONFIRMED' }
 ];
 

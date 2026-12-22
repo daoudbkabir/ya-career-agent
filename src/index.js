@@ -1,4 +1,4 @@
-import { json, parseJson, requireSameOrigin, encryptPayload, text, CONTACT_URL, PRIVACY_VERSION, responseHeaders } from './security.js';
+import { json, readJson, requireSameOrigin, encryptPayload, text, CONTACT_URL, PRIVACY_VERSION, responseHeaders } from './security.js';
 import { buildPrompt, chatWithProviders } from './providers.js';
 import { retrieveKnowledge } from './knowledge.js';
 import { needsWebSearch, searchWeb } from './research.js';
@@ -46,8 +46,8 @@ async function routeApi(request, env, pathname, ctx) {
 async function handleChat(request, env) {
   if (request.method !== 'POST') return json({ error: 'Use POST.' }, 405);
   if (!requireSameOrigin(request)) return json({ error: 'Same-origin request required.' }, 403);
-  const invalid = parseJson(request, 20000); if (invalid) return json(invalid, 415);
-  let input; try { input = await request.json(); } catch { return json({ error: 'Invalid JSON request.' }, 400); }
+  const parsed = await readJson(request, 20000); if (parsed.error) return json({ error: parsed.error }, parsed.status);
+  const input = parsed.value;
   const capability = String(input?.capability || '');
   if (BLOCKED_CAPABILITIES.test(capability) || capability !== 'chat_only') return json({ error: 'This public assistant only supports chat.' }, 403);
   const message = text(input?.message, 3000);
@@ -73,15 +73,16 @@ async function handleChat(request, env) {
   const result = await chatWithProviders({ env, messages, db: env.CHAT_DB, day });
   if (result.error) return json({ error: result.error, code: result.code }, result.status, result.retryAfter ? { 'Retry-After': String(result.retryAfter) } : {});
   const sourceList = evidence.map(({ title,url,label }) => ({ title,url,label }));
+  let sourceReader;
   const stream = new ReadableStream({
     async start(controller) {
       const encoder = new TextEncoder();
       controller.enqueue(encoder.encode(`event: meta\ndata: ${JSON.stringify({ sources: sourceList, provider: result.provider })}\n\n`));
-      const reader = result.stream.getReader();
-      try { while (true) { const chunk = await reader.read(); if (chunk.done) break; controller.enqueue(chunk.value); } controller.close(); }
+      sourceReader = result.stream.getReader();
+      try { while (true) { const chunk = await sourceReader.read(); if (chunk.done) break; controller.enqueue(chunk.value); } controller.close(); }
       catch { controller.error(new Error('response_stream_interrupted')); }
     },
-    cancel() { return result.stream.cancel(); }
+    cancel(reason) { return sourceReader ? sourceReader.cancel(reason) : result.stream.cancel(reason); }
   });
   return new Response(stream, { headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' } });
 }
@@ -89,8 +90,8 @@ async function handleChat(request, env) {
 async function handleRequestPrepare(request, env) {
   if (request.method !== 'POST') return json({ error: 'Use POST.' }, 405);
   if (!requireSameOrigin(request)) return json({ error: 'Same-origin request required.' }, 403);
-  const invalid = parseJson(request, 5000); if (invalid) return json(invalid, 415);
-  let body; try { body = await request.json(); } catch { return json({ error: 'Invalid request.' }, 400); }
+  const parsed = await readJson(request, 5000); if (parsed.error) return json({ error: parsed.error }, parsed.status);
+  const body = parsed.value;
   const draft = validateRequest(body);
   if (draft.error) return json({ error: draft.error }, 400);
   return json({ category: draft.data.category, summary: { name: draft.data.name, email: draft.data.email, goal: draft.data.goal }, privacyVersion: PRIVACY_VERSION, chargesNotice: 'This service may involve charges. Youth Academy will confirm availability, applicable charges, and next steps after review.', requiresConfirmation: true });
@@ -99,10 +100,10 @@ async function handleRequestPrepare(request, env) {
 async function handleRequestSubmit(request, env, ctx) {
   if (request.method !== 'POST') return json({ error: 'Use POST.' }, 405);
   if (!requireSameOrigin(request)) return json({ error: 'Same-origin request required.' }, 403);
-  const invalid = parseJson(request, 5000); if (invalid) return json(invalid, 415);
+  const parsed = await readJson(request, 5000); if (parsed.error) return json({ error: parsed.error }, parsed.status);
   if (!env.CHAT_DB) return json({ error: 'Service request intake is not configured.' }, 503);
   if (env.REQUEST_LIMITER && !await env.REQUEST_LIMITER.limit({ key: `request:${await visitorKey(request,'')}` }).then(x=>x.success)) return json({ error: 'Please wait before submitting another service request.' },429);
-  let body; try { body = await request.json(); } catch { return json({ error: 'Invalid request.' }, 400); }
+  const body = parsed.value;
   if (body?.confirmed !== true || body?.privacyVersion !== PRIVACY_VERSION) return json({ error: 'Review the privacy and charges notice, then confirm before submitting.' }, 400);
   const checked = validateRequest(body);
   if (checked.error) return json({ error: checked.error }, 400);
@@ -115,8 +116,13 @@ async function handleRequestSubmit(request, env, ctx) {
   const reference = `YA-${crypto.randomUUID()}`;
   const encrypted = await encryptPayload(env, checked.data).catch(() => null);
   if (!encrypted) return json({ error: 'Secure request storage is unavailable. Please use the Contact page.' }, 503);
-  await env.CHAT_DB.prepare(`INSERT INTO service_requests(reference,idempotency_key,category,encrypted_payload,payload_iv,status,consent_version,created_at,updated_at,delete_after)
-    VALUES(?,?,?,?,?,?,?,?,?,?)`).bind(reference, idempotency, checked.data.category, encrypted.data, encrypted.iv, 'new', PRIVACY_VERSION, now, now, new Date(Date.now()+180*86400000).toISOString()).run();
+  const inserted = await env.CHAT_DB.prepare(`INSERT INTO service_requests(reference,idempotency_key,category,encrypted_payload,payload_iv,status,consent_version,created_at,updated_at,delete_after)
+    VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(idempotency_key) DO NOTHING RETURNING reference`).bind(reference, idempotency, checked.data.category, encrypted.data, encrypted.iv, 'new', PRIVACY_VERSION, now, now, new Date(Date.now()+180*86400000).toISOString()).first();
+  if (!inserted) {
+    const existing = await env.CHAT_DB.prepare('SELECT reference FROM service_requests WHERE idempotency_key=?').bind(idempotency).first();
+    if (!existing) return json({ error: 'Secure request storage is temporarily unavailable. Please try again.' }, 503);
+    return json({ submitted: true, reference: existing.reference, message: 'Your request was received. The Youth Academy team will review it and contact you about availability, applicable charges, and next steps. No service or payment has been confirmed.', notification: 'already_processed' }, 200);
+  }
   let notification = 'not_configured';
   if (env.NTFY_TOPIC) {
     try {
@@ -130,9 +136,9 @@ async function handleRequestSubmit(request, env, ctx) {
 async function handleFeedback(request, env) {
   if (request.method !== 'POST') return json({ error:'Use POST.' },405);
   if (!requireSameOrigin(request)) return json({error:'Same-origin request required.'},403);
-  const invalid=parseJson(request,1500); if(invalid) return json(invalid,415);
+  const parsed=await readJson(request,1500); if(parsed.error) return json({error:parsed.error},parsed.status);
   if(!env.CHAT_DB) return json({error:'Feedback is unavailable.'},503);
-  let body; try{body=await request.json()}catch{return json({error:'Invalid request.'},400)}
+  const body=parsed.value;
   if(!['helpful','not_helpful'].includes(body?.rating)) return json({error:'Choose helpful or not helpful.'},400);
   const category=text(body?.category,80).replace(/[^\p{L}\p{N} _-]/gu,'');
   const comment=text(body?.comment,300);

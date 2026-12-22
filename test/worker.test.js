@@ -6,7 +6,7 @@ import worker from '../src/index.js';
 import { FakeD1, request } from './helpers.js';
 
 const base='https://agent.example';
-function env(extra={}){return {CHAT_DB:new FakeD1(),ASSETS:{fetch:async req=>{const path=new URL(req.url).pathname;const file=path==='/'?'/index.html':path;try{return new Response(await readFile(resolve(import.meta.dirname,'..','public',`.${file}`)),{headers:{'Content-Type':file.endsWith('.html')?'text/html; charset=utf-8':file.endsWith('.js')?'text/javascript; charset=utf-8':file.endsWith('.css')?'text/css; charset=utf-8':'application/octet-stream'}})}catch{return new Response('Not found',{status:404})}}},...extra}}
+function env(extra={}){return {CHAT_DB:new FakeD1(),ADMIN_LIMITER:{limit:async()=>({success:true})},ASSETS:{fetch:async req=>{const path=new URL(req.url).pathname;const file=path==='/'?'/index.html':path;try{return new Response(await readFile(resolve(import.meta.dirname,'..','public',`.${file}`)),{headers:{'Content-Type':file.endsWith('.html')?'text/html; charset=utf-8':file.endsWith('.js')?'text/javascript; charset=utf-8':file.endsWith('.css')?'text/css; charset=utf-8':'application/octet-stream'}})}catch{return new Response('Not found',{status:404})}}},...extra}}
 test('health and static widget pages do not depend on Gmail or Drive',async()=>{
   const e=env();
   const health=await worker.fetch(new Request(base+'/healthz'),e,{});assert.deepEqual(await health.json(),{ok:true});
@@ -20,6 +20,12 @@ test('chat API rejects other origins, missing content type, oversized messages a
   assert.equal((await worker.fetch(request(base,'/api/chat',{capability:'chat_only',message:'x'.repeat(3001)}),e,{})).status,413);
   assert.equal((await worker.fetch(request(base,'/api/chat',{capability:'document_export',message:'make a pdf'}),e,{})).status,403);
   assert.equal((await worker.fetch(new Request(base+'/api/chat',{method:'GET'}),e,{})).status,405);
+});
+test('JSON request byte limits are enforced while reading bodies without Content-Length',async()=>{
+  const response=await worker.fetch(new Request(base+'/api/chat',{method:'POST',headers:{Origin:base,'Content-Type':'application/json'},body:JSON.stringify({capability:'chat_only',message:'x'.repeat(21000)})}),env(),{});
+  assert.equal(response.status,413);assert.match((await response.json()).error,/too large/);
+  const malformed=await worker.fetch(new Request(base+'/api/chat',{method:'POST',headers:{Origin:base,'Content-Type':'application/json'},body:'{bad json'}),env(),{});
+  assert.equal(malformed.status,400);
 });
 test('chat streams model output and sends only a confirmed free provider request',async()=>{
   const calls=[];const original=globalThis.fetch;
@@ -59,6 +65,15 @@ test('provider timeouts and malformed or interrupted streams return safe errors'
     const body=await interrupted.text();assert.match(body,/AI response was interrupted/);assert.doesNotMatch(body,/private stream detail/);
   }finally{globalThis.fetch=original}
 });
+test('canceling a visitor chat stream cancels the upstream provider reader',async()=>{
+  const original=globalThis.fetch;let cancelled=false;
+  globalThis.fetch=async()=>new Response(new ReadableStream({pull(){},cancel(){cancelled=true}}),{headers:{'Content-Type':'text/event-stream'}});
+  try{
+    const response=await worker.fetch(request(base,'/api/chat',{capability:'chat_only',message:'Hello',history:[],language:'en'}),env({GEMINI_API_KEY:'g',GEMINI_FREE_TIER_CONFIRMED:'true'}),{});
+    const reader=response.body.getReader();const first=await reader.read();assert.match(new TextDecoder().decode(first.value),/event: meta/);
+    await reader.cancel('visitor_left');await new Promise(resolve=>setTimeout(resolve,0));assert.equal(cancelled,true);
+  }finally{globalThis.fetch=original}
+});
 test('no provider key produces honest no-provider response without network access',async()=>{
   const original=globalThis.fetch;let calls=0;globalThis.fetch=async()=>{calls++;throw Error('unexpected')};
   try{const e=env();const response=await worker.fetch(request(base,'/api/chat',{capability:'chat_only',message:'Hello',history:[]}),e,{});assert.equal(response.status,503);assert.match((await response.json()).error,/No verified free AI provider/);assert.equal(calls,0)}finally{globalThis.fetch=original}
@@ -70,6 +85,14 @@ test('service request is not stored until confirmation and then is encrypted and
   const submitted=await worker.fetch(request(base,'/api/requests',{...draft,confirmed:true,requestId:id}),e,{});assert.equal(submitted.status,201);const receipt=await submitted.json();assert.match(receipt.reference,/^YA-/);assert.equal(e.CHAT_DB.requests.size,1);
   const stored=[...e.CHAT_DB.requests.values()][0];assert.doesNotMatch(stored.encrypted_payload,/visitor@example\.com|review my experience/);assert.equal(stored.status,'new');
   const replay=await worker.fetch(request(base,'/api/requests',{...draft,confirmed:true,requestId:id}),e,{});assert.equal(replay.status,200);assert.equal((await replay.json()).reference,receipt.reference);assert.equal(e.CHAT_DB.requests.size,1);
+});
+test('concurrent duplicate confirmed service requests produce one encrypted record and one receipt reference',async()=>{
+  const e=env({REQUEST_ENCRYPTION_KEY:Buffer.alloc(32,19).toString('base64')}),id='7d0d4594-75d0-4c0a-9ced-1f10e42acddb';
+  const body={category:'ats_cv',name:'A visitor',email:'visitor@example.com',goal:'Review my CV',privacyVersion:'2026-12-16',confirmed:true,requestId:id};
+  const responses=await Promise.all([worker.fetch(request(base,'/api/requests',body),e,{}),worker.fetch(request(base,'/api/requests',body),e,{})]);
+  assert.deepEqual(responses.map(r=>r.status).sort(),[200,201]);
+  const receipts=await Promise.all(responses.map(r=>r.json()));
+  assert.equal(receipts[0].reference,receipts[1].reference);assert.equal(e.CHAT_DB.requests.size,1);
 });
 test('request validation refuses payment or identity details',async()=>{
   const e=env({REQUEST_ENCRYPTION_KEY:Buffer.alloc(32,1).toString('base64')});
@@ -87,8 +110,20 @@ test('admin APIs are unauthorized without a signed session and reject missing CS
   const access=await worker.fetch(new Request(base+'/api/admin/session',{headers:{Cookie:cookie}}),e,{});assert.equal(access.status,200);assert.equal((await access.json()).csrf,data.csrf);
 });
 test('admin login rejects cross-site requests',async()=>{
-  const e=env({ADMIN_PASSWORD:'safe-password',SESSION_SECRET:'z'.repeat(40)});
-  const response=await worker.fetch(request(base,'/api/admin/login',{password:'safe-password'},'POST',{Origin:'https://bad.test'}),e,{});assert.equal(response.status,403);
+  const e=env({ADMIN_PASSWORD:'a-safe-password-for-tests',SESSION_SECRET:'z'.repeat(40)});
+  const response=await worker.fetch(request(base,'/api/admin/login',{password:'a-safe-password-for-tests'},'POST',{Origin:'https://bad.test'}),e,{});assert.equal(response.status,403);
+});
+test('admin login fails closed when its rate limiter or password policy is missing',async()=>{
+  const baseEnv={ADMIN_PASSWORD:'a-strong-test-password',SESSION_SECRET:'s'.repeat(48)};
+  const noLimiter=await worker.fetch(request(base,'/api/admin/login',{password:baseEnv.ADMIN_PASSWORD}),env({...baseEnv,ADMIN_LIMITER:undefined}),{});assert.equal(noLimiter.status,503);
+  const weakPassword=await worker.fetch(request(base,'/api/admin/login',{password:'short'}),env({...baseEnv,ADMIN_PASSWORD:'short'}),{});assert.equal(weakPassword.status,503);
+  const limited=await worker.fetch(request(base,'/api/admin/login',{password:baseEnv.ADMIN_PASSWORD}),env({...baseEnv,ADMIN_LIMITER:{limit:async()=>({success:false})}}),{});assert.equal(limited.status,429);
+});
+test('admin logout clears the signed session cookie after CSRF validation',async()=>{
+  const e=env({ADMIN_PASSWORD:'a-strong-test-password',SESSION_SECRET:'s'.repeat(48)});
+  const login=await worker.fetch(request(base,'/api/admin/login',{password:e.ADMIN_PASSWORD}),e,{});const csrf=(await login.json()).csrf,cookie=login.headers.get('Set-Cookie').split(';')[0];
+  const logout=await worker.fetch(new Request(base+'/api/admin/logout',{method:'POST',headers:{Origin:base,Cookie:cookie,'X-CSRF-Token':csrf}}),e,{});
+  assert.equal(logout.status,200);assert.match(logout.headers.get('Set-Cookie'),/Max-Age=0/);
 });
 test('every admin data route rejects unauthenticated access and every mutation requires CSRF',async()=>{
   const e=env({ADMIN_PASSWORD:'a-strong-test-password',SESSION_SECRET:'s'.repeat(48)});
@@ -96,4 +131,12 @@ test('every admin data route rejects unauthenticated access and every mutation r
   for(const [method,path] of routes){const response=await worker.fetch(new Request(base+path,{method,headers:{Origin:base,'Content-Type':'application/json'},body:['GET','HEAD'].includes(method)?undefined:'{}'}),e,{});assert.equal(response.status,401,`${method} ${path} must require a session`)}
   const login=await worker.fetch(request(base,'/api/admin/login',{password:'a-strong-test-password'}),e,{});const cookie=login.headers.get('Set-Cookie').split(';')[0];
   for(const [method,path] of routes.filter(([method])=>!['GET','HEAD'].includes(method))){const response=await worker.fetch(new Request(base+path,{method,headers:{Origin:base,Cookie:cookie,'Content-Type':'application/json'},body:'{}'}),e,{});assert.equal(response.status,403,`${method} ${path} must require CSRF`)}
+});
+test('admin routes reject unsupported methods with Allow before authentication',async()=>{
+  const routes=[['POST','/api/admin/session','GET'],['GET','/api/admin/login','POST'],['POST','/api/admin/requests','GET'],['GET','/api/admin/knowledge/sync','POST'],['POST','/api/admin/settings','GET, PUT'],['POST','/api/admin/requests/YA-test','PATCH'],['PATCH','/api/admin/faqs/test','DELETE']];
+  for(const [method,path,allow] of routes){
+    const response=await worker.fetch(new Request(base+path,{method,headers:{Origin:base}}),env(),{});
+    assert.equal(response.status,405,`${method} ${path}`);assert.equal(response.headers.get('Allow'),allow);
+  }
+  const unknown=await worker.fetch(new Request(base+'/api/admin/not-a-route'),env(),{});assert.equal(unknown.status,404);
 });

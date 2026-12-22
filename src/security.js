@@ -32,12 +32,34 @@ export function requireSameOrigin(request) {
   return Boolean(origin && origin === new URL(request.url).origin);
 }
 
-export function parseJson(request, maximum = 16000) {
+export async function readJson(request, maximum = 16000) {
   const type = request.headers.get('Content-Type') || '';
-  if (!type.toLowerCase().includes('application/json')) return { error: 'Send a JSON request.' };
+  if (!type.toLowerCase().includes('application/json')) return { error: 'Send a JSON request.', status: 415 };
   const length = Number(request.headers.get('Content-Length') || 0);
-  if (length > maximum) return { error: 'Request is too large.' };
-  return null;
+  if (Number.isFinite(length) && length > maximum) return { error: 'Request is too large.', status: 413 };
+  if (!request.body) return { error: 'Invalid JSON request.', status: 400 };
+  const reader = request.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maximum) {
+        await reader.cancel('request_too_large').catch(() => {});
+        return { error: 'Request is too large.', status: 413 };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  try { return { value: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) }; }
+  catch { return { error: 'Invalid JSON request.', status: 400 }; }
 }
 
 export function text(value, max = 2000) {

@@ -17,6 +17,11 @@ test('admin session cookie signatures validate and reject tampering',async()=>{
   assert.equal((await verifyAdmin(request,env)).csrf,session.csrf);
   const tampered=new Request('https://agent.test/api/admin/session',{headers:{Cookie:`ya_admin=${session.value.slice(0,-2)}aa`}});
   assert.equal(await verifyAdmin(tampered,env),null);
+  const payload=Buffer.from(JSON.stringify({exp:1,csrf:'expired'})).toString('base64url');
+  const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(env.SESSION_SECRET),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  const signature=Buffer.from(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(payload))).toString('base64url');
+  const expired=new Request('https://agent.test/api/admin/session',{headers:{Cookie:`ya_admin=${payload}.${signature}`}});
+  assert.equal(await verifyAdmin(expired,env),null);
 });
 test('admin password comparison is exact and safely handles unequal inputs',async()=>{
   assert.equal(await secretMatches('private password','private password'),true);
@@ -34,6 +39,12 @@ test('public provider routing requires explicit free-tier confirmation and block
 });
 test('provider settings never enable an unconfirmed API key',()=>{
   assert.deepEqual(configuredProviders({GEMINI_API_KEY:'secret',GEMINI_FREE_TIER_CONFIRMED:'false'},{}),[]);
+});
+test('provider model selection fails closed for unknown Gemini and Groq model IDs',()=>{
+  const base={GEMINI_API_KEY:'g',GEMINI_FREE_TIER_CONFIRMED:'true',GROQ_API_KEY:'q',GROQ_FREE_TIER_CONFIRMED:'true'};
+  assert.deepEqual(configuredProviders({...base,GEMINI_MODEL:'gemini-2.5-flash'},{}).map(p=>p.id),['groq']);
+  assert.deepEqual(configuredProviders({...base,GROQ_MODEL:'vendor/unknown-paid-model'},{}).map(p=>p.id),['gemini']);
+  assert.deepEqual(configuredProviders({...base,GROQ_MODEL:'openai/gpt-oss-20b'},{}).map(p=>p.model),['gemini-3.5-flash-lite','openai/gpt-oss-20b']);
 });
 test('same-origin check requires an exact request origin',()=>{
   const base='https://worker.example';

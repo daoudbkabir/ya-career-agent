@@ -1,20 +1,31 @@
-import { json, parseJson, requireSameOrigin, verifyAdmin, createAdminCookie, sessionCookie, secretMatches, decryptPayload, text } from './security.js';
+import { json, readJson, requireSameOrigin, verifyAdmin, createAdminCookie, sessionCookie, secretMatches, decryptPayload, text } from './security.js';
 import { syncBlogger } from './knowledge.js';
 import { dailyUsage } from './providers.js';
 
 const REQUEST_STATES = new Set(['new','reviewing','contacted','closed','deleted']);
 const PROVIDERS = new Set(['gemini','groq','openrouter']);
+const ADMIN_ROUTES = new Map([
+  ['/api/admin/login', ['POST']], ['/api/admin/session', ['GET']], ['/api/admin/logout', ['POST']],
+  ['/api/admin/requests', ['GET']], ['/api/admin/knowledge/sync', ['POST']], ['/api/admin/knowledge/status', ['GET']],
+  ['/api/admin/usage', ['GET']], ['/api/admin/feedback', ['GET']], ['/api/admin/faqs', ['GET','POST']],
+  ['/api/admin/settings', ['GET','PUT']], ['/api/admin/retention/run', ['POST']]
+]);
 
 export async function handleAdmin(request, env) {
   const { pathname } = new URL(request.url);
   if (!pathname.startsWith('/api/admin/')) return json({ error: 'Not found.' }, 404);
+  const allowed = ADMIN_ROUTES.get(pathname)
+    || (/^\/api\/admin\/requests\/[^/]+$/.test(pathname) ? ['PATCH'] : null)
+    || (/^\/api\/admin\/faqs\/[^/]+$/.test(pathname) ? ['DELETE'] : null);
+  if (!allowed) return json({ error: 'Not found.' }, 404);
+  if (!allowed.includes(request.method)) return json({ error: 'Method not allowed.' }, 405, { Allow: allowed.join(', ') });
   const origin = request.headers.get('Origin');
   if (request.method !== 'GET' && !requireSameOrigin(request)) return json({ error: 'Same-origin request required.' }, 403);
   if (request.method === 'GET' && origin && origin !== new URL(request.url).origin) return json({ error: 'Same-origin request required.' }, 403);
   if (!env.CHAT_DB) return json({ error: 'Admin data store unavailable.' }, 503);
 
   if (pathname === '/api/admin/login' && request.method === 'POST') return login(request, env);
-  if (!env.ADMIN_PASSWORD || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: 'Admin access is not configured.' }, 503);
+  if (!adminConfigValid(env)) return json({ error: 'Admin access is not configured.' }, 503);
   const session = await verifyAdmin(request, env);
   if (!session) return json({ error: 'Sign in to the admin console.' }, 401);
   if (request.method !== 'GET') {
@@ -40,18 +51,18 @@ export async function handleAdmin(request, env) {
 }
 
 async function login(request, env) {
-  if (!env.ADMIN_PASSWORD || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: 'Admin access is not configured.' }, 503);
-  if (env.ADMIN_LIMITER) {
-    const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
-    const limited = await env.ADMIN_LIMITER.limit({ key: `login:${ip}` });
-    if (!limited.success) return json({ error: 'Too many attempts. Wait and try again.' }, 429);
-  }
-  const invalid = parseJson(request, 2000); if (invalid) return json(invalid, 415);
-  let body; try { body = await request.json(); } catch { return json({ error: 'Invalid request.' }, 400); }
+  if (!adminConfigValid(env) || !env.ADMIN_LIMITER) return json({ error: 'Admin access is not configured.' }, 503);
+  const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+  const limited = await env.ADMIN_LIMITER.limit({ key: `login:${ip}` });
+  if (!limited.success) return json({ error: 'Too many attempts. Wait and try again.' }, 429);
+  const parsed = await readJson(request, 2000); if (parsed.error) return json({ error: parsed.error }, parsed.status);
+  const body = parsed.value;
   if (!await secretMatches(String(body?.password || ''), env.ADMIN_PASSWORD)) return json({ error: 'Incorrect password.' }, 401);
   const cookie = await createAdminCookie(env);
   return json({ authenticated: true, csrf: cookie.csrf }, 200, { 'Set-Cookie': sessionCookie(cookie.value) });
 }
+
+function adminConfigValid(env) { return typeof env.ADMIN_PASSWORD === 'string' && env.ADMIN_PASSWORD.length >= 20 && typeof env.SESSION_SECRET === 'string' && env.SESSION_SECRET.length >= 32; }
 
 async function listRequests(request, env) {
   const url = new URL(request.url);
@@ -72,8 +83,8 @@ async function listRequests(request, env) {
 
 async function updateRequest(request, env, reference) {
   if (!/^[a-zA-Z0-9-]{12,80}$/.test(reference)) return json({ error: 'Invalid reference.' }, 400);
-  const invalid = parseJson(request, 1000); if (invalid) return json(invalid, 415);
-  let body; try { body = await request.json(); } catch { return json({ error: 'Invalid request.' }, 400); }
+  const parsed = await readJson(request, 1000); if (parsed.error) return json({ error: parsed.error }, parsed.status);
+  const body = parsed.value;
   const status = String(body?.status || '');
   if (!REQUEST_STATES.has(status)) return json({ error: 'Invalid request status.' }, 400);
   const now = new Date().toISOString();
@@ -114,8 +125,8 @@ async function getFaqs(env) {
   return json({ faqs: rows.results || [] });
 }
 async function saveFaq(request, env) {
-  const invalid = parseJson(request, 5000); if (invalid) return json(invalid, 415);
-  let body; try { body = await request.json(); } catch { return json({ error: 'Invalid request.' }, 400); }
+  const parsed = await readJson(request, 5000); if (parsed.error) return json({ error: parsed.error }, parsed.status);
+  const body = parsed.value;
   const question = text(body?.question, 300), answer = text(body?.answer, 1800), language = body?.language;
   if (!question || !answer || !['en','bn'].includes(language)) return json({ error: 'Enter a question, answer, and language.' }, 400);
   const id = /^[\w-]{1,80}$/.test(body?.id || '') ? body.id : crypto.randomUUID();
@@ -143,8 +154,8 @@ async function getSettings(env) {
   return json({ settings: { provider_order: values.provider_order || 'gemini,groq,openrouter', daily_limit: values.daily_limit || '100', provider_daily_caps: Object.fromEntries(['gemini','groq','openrouter'].map(id => [id, values[`${id}_daily_cap`] || '50'])) }, providers: available });
 }
 async function saveSettings(request, env) {
-  const invalid = parseJson(request, 5000); if (invalid) return json(invalid, 415);
-  let body; try { body = await request.json(); } catch { return json({ error: 'Invalid request.' }, 400); }
+  const parsed = await readJson(request, 5000); if (parsed.error) return json({ error: parsed.error }, parsed.status);
+  const body = parsed.value;
   const order = String(body?.provider_order || '').split(',').map(x=>x.trim()).filter(Boolean);
   if (order.some(id => !PROVIDERS.has(id)) || new Set(order).size !== order.length) return json({ error: 'Provider order may list gemini, groq, and openrouter once each.' }, 400);
   const values = { provider_order: order.join(','), daily_limit: bounded(body?.daily_limit, 100, 10000) };

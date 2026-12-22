@@ -8,6 +8,7 @@ class FakeStatement {
   async first(){
     const s=this.sql;
     if(s.includes('SELECT reference FROM service_requests WHERE idempotency_key')){const id=this.args[0];const r=this.db.byIdempotency.get(id);return r?{reference:r.reference}:null}
+    if(s.includes('INSERT INTO service_requests')&&s.includes('ON CONFLICT(idempotency_key) DO NOTHING RETURNING reference')){this.db.writes++;const [reference,idempotency_key,category,encrypted_payload,payload_iv,status,consent_version,created_at,updated_at,delete_after]=this.args;if(this.db.byIdempotency.has(idempotency_key))return null;const row={reference,idempotency_key,category,encrypted_payload,payload_iv,status,consent_version,created_at,updated_at,delete_after};this.db.requests.set(reference,row);this.db.byIdempotency.set(idempotency_key,row);return {reference}}
     if(s.includes('INSERT INTO daily_usage')){const [day,provider,cap]=this.args;const key=`${day}:${provider}`,row=this.db.usage.get(key)||{attempts:0,successes:0,failures:0};if(row.attempts>=cap)return null;row.attempts++;this.db.usage.set(key,row);return {attempts:row.attempts}}
     if(s.includes('SELECT count(*) AS count FROM knowledge_articles'))return {count:this.db.articles.length};
     if(s.includes('SELECT id,started_at'))return null;
