@@ -1,7 +1,5 @@
 name: Deploy Youth Academy Career Agent
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,6 +22,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Validate deployment configuration
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$CLOUDFLARE_API_TOKEN" ]]; then
+            echo "CLOUDFLARE_API_TOKEN is not configured; refusing to run remote operations." >&2
+            exit 1
+          fi
+          if [[ -z "$CLOUDFLARE_ACCOUNT_ID" ]]; then
+            echo "CLOUDFLARE_ACCOUNT_ID is not configured; refusing to run remote operations." >&2
+            exit 1
+          fi
+          if grep -q 'REPLACE_WITH_CLOUDFLARE_D1_DATABASE_ID' wrangler.jsonc; then
+            echo "wrangler.jsonc still has a placeholder D1 database ID; refusing to run remote operations." >&2
+            exit 1
+          fi
       - name: Apply D1 migrations
         run: npx --yes wrangler@4 d1 migrations apply ya-career-agent-usage --remote
         env:

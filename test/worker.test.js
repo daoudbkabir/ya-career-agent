@@ -32,6 +32,33 @@ test('chat streams model output and sends only a confirmed free provider request
     assert.equal(calls.length,1);const payload=JSON.parse(calls[0].options.body);assert.equal(payload.stream,true);assert.equal(payload.model,'gemini-3.5-flash-lite');assert.equal(calls[0].options.headers.Authorization,'Bearer test-key');
   }finally{globalThis.fetch=original}
 });
+test('provider routing falls back in order and returns a bounded Retry-After after all quota failures',async()=>{
+  const original=globalThis.fetch,calls=[];
+  const configured={GEMINI_API_KEY:'g',GEMINI_FREE_TIER_CONFIRMED:'true',GROQ_API_KEY:'q',GROQ_FREE_TIER_CONFIRMED:'true',OPENROUTER_API_KEY:'o',OPENROUTER_FREE_TIER_CONFIRMED:'true'};
+  try{
+    globalThis.fetch=async(url)=>{calls.push(String(url));if(calls.length===1)return new Response('',{status:429,headers:{'Retry-After':'30'}});return new Response('data: {"choices":[{"delta":{"content":"Fallback answer"}}]}\n\ndata: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}})};
+    const response=await worker.fetch(request(base,'/api/chat',{capability:'chat_only',message:'Hello',history:[],language:'en'}),env(configured),{});
+    assert.equal(response.status,200);assert.match(await response.text(),/Fallback answer/);assert.equal(calls.length,2);assert.match(calls[0],/generativelanguage/);assert.match(calls[1],/api\.groq\.com/);
+    calls.length=0;
+    globalThis.fetch=async(url)=>{calls.push(String(url));return new Response('',{status:429,headers:{'Retry-After':'4000'}})};
+    const unavailable=await worker.fetch(request(base,'/api/chat',{capability:'chat_only',message:'Hello',history:[],language:'en'}),env(configured),{});
+    assert.equal(unavailable.status,503);assert.equal(unavailable.headers.get('Retry-After'),'3600');assert.equal(calls.length,3);assert.doesNotMatch(await unavailable.text(),/Bearer|api[_-]?key/i);
+  }finally{globalThis.fetch=original}
+});
+test('provider timeouts and malformed or interrupted streams return safe errors',async()=>{
+  const original=globalThis.fetch,configured={GEMINI_API_KEY:'g',GEMINI_FREE_TIER_CONFIRMED:'true'};
+  try{
+    globalThis.fetch=async()=>{throw new Error('private provider detail')};
+    const timedOut=await worker.fetch(request(base,'/api/chat',{capability:'chat_only',message:'Hello',history:[],language:'en'}),env(configured),{});
+    assert.equal(timedOut.status,503);assert.match((await timedOut.json()).error,/unavailable or out of quota/);
+    globalThis.fetch=async()=>new Response('data: {malformed}\n\ndata: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}});
+    const malformed=await worker.fetch(request(base,'/api/chat',{capability:'chat_only',message:'Hello',history:[],language:'en'}),env(configured),{});
+    assert.match(await malformed.text(),/AI provider returned an empty response/);
+    globalThis.fetch=async()=>new Response(new ReadableStream({start(controller){controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"Partial"}}]}\n\n'));controller.error(new Error('private stream detail'))}}),{headers:{'Content-Type':'text/event-stream'}});
+    const interrupted=await worker.fetch(request(base,'/api/chat',{capability:'chat_only',message:'Hello',history:[],language:'en'}),env(configured),{});
+    const body=await interrupted.text();assert.match(body,/AI response was interrupted/);assert.doesNotMatch(body,/private stream detail/);
+  }finally{globalThis.fetch=original}
+});
 test('no provider key produces honest no-provider response without network access',async()=>{
   const original=globalThis.fetch;let calls=0;globalThis.fetch=async()=>{calls++;throw Error('unexpected')};
   try{const e=env();const response=await worker.fetch(request(base,'/api/chat',{capability:'chat_only',message:'Hello',history:[]}),e,{});assert.equal(response.status,503);assert.match((await response.json()).error,/No verified free AI provider/);assert.equal(calls,0)}finally{globalThis.fetch=original}
@@ -48,6 +75,10 @@ test('request validation refuses payment or identity details',async()=>{
   const e=env({REQUEST_ENCRYPTION_KEY:Buffer.alloc(32,1).toString('base64')});
   const response=await worker.fetch(request(base,'/api/requests/prepare',{category:'other',name:'Test',email:'test@example.com',goal:'My passport: ABC123'}),e,{});assert.equal(response.status,400);assert.equal(e.CHAT_DB.requests.size,0);
 });
+test('confirmed service request fails closed when encryption is not configured',async()=>{
+  const e=env();const response=await worker.fetch(request(base,'/api/requests',{category:'education_guidance',name:'Visitor',email:'visitor@example.com',goal:'Plan admissions',privacyVersion:'2026-12-16',confirmed:true,requestId:'43cb751f-2f09-4c99-8d63-14758e7d49c9'}),e,{});
+  assert.equal(response.status,503);assert.equal(e.CHAT_DB.requests.size,0);assert.match((await response.json()).error,/not configured/);
+});
 test('admin APIs are unauthorized without a signed session and reject missing CSRF',async()=>{
   const e=env({ADMIN_PASSWORD:'a-strong-test-password',SESSION_SECRET:'s'.repeat(48)});
   const unauth=await worker.fetch(new Request(base+'/api/admin/requests',{headers:{Origin:base}}),e,{});assert.equal(unauth.status,401);
@@ -58,4 +89,11 @@ test('admin APIs are unauthorized without a signed session and reject missing CS
 test('admin login rejects cross-site requests',async()=>{
   const e=env({ADMIN_PASSWORD:'safe-password',SESSION_SECRET:'z'.repeat(40)});
   const response=await worker.fetch(request(base,'/api/admin/login',{password:'safe-password'},'POST',{Origin:'https://bad.test'}),e,{});assert.equal(response.status,403);
+});
+test('every admin data route rejects unauthenticated access and every mutation requires CSRF',async()=>{
+  const e=env({ADMIN_PASSWORD:'a-strong-test-password',SESSION_SECRET:'s'.repeat(48)});
+  const routes=[['GET','/api/admin/session'],['GET','/api/admin/requests'],['PATCH','/api/admin/requests/YA-test'],['POST','/api/admin/knowledge/sync'],['GET','/api/admin/knowledge/status'],['GET','/api/admin/usage'],['GET','/api/admin/feedback'],['GET','/api/admin/faqs'],['POST','/api/admin/faqs'],['DELETE','/api/admin/faqs/test'],['GET','/api/admin/settings'],['PUT','/api/admin/settings'],['POST','/api/admin/retention/run']];
+  for(const [method,path] of routes){const response=await worker.fetch(new Request(base+path,{method,headers:{Origin:base,'Content-Type':'application/json'},body:['GET','HEAD'].includes(method)?undefined:'{}'}),e,{});assert.equal(response.status,401,`${method} ${path} must require a session`)}
+  const login=await worker.fetch(request(base,'/api/admin/login',{password:'a-strong-test-password'}),e,{});const cookie=login.headers.get('Set-Cookie').split(';')[0];
+  for(const [method,path] of routes.filter(([method])=>!['GET','HEAD'].includes(method))){const response=await worker.fetch(new Request(base+path,{method,headers:{Origin:base,Cookie:cookie,'Content-Type':'application/json'},body:'{}'}),e,{});assert.equal(response.status,403,`${method} ${path} must require CSRF`)}
 });

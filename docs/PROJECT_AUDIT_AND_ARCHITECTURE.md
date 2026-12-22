@@ -3,6 +3,20 @@
 Date: 2026-12-16
 Repository target: `ya-career-agent` (existing public GitHub repository)
 
+> **Current implementation checkpoint — 2026-12-22.** The Phase A observations below describe the original `c3a8a11` baseline and are historical; they are superseded by the V1 implementation in later commits. The starting verification baseline for this batch was `20dfe03` (`Fix Gitleaks full-history verification`). The final local run at this checkpoint passed `npm run verify` (26 tests). This batch fixes and tests iframe close/expand synchronization, validates both directions of iframe messaging, adds deterministic feed/provider/admin/config regression tests, forwards bounded upstream `Retry-After` hints, and makes Cloudflare deployment manual-only with a fail-closed preflight. No production deployment or remote migration was run. The D1 ID remains a placeholder and remote migration history is not verified; see the status matrix below.
+
+| Area | Current evidence | Status |
+| --- | --- | --- |
+| Chat/API | Worker validation, capability restrictions, streaming response and no-provider behavior have deterministic tests in `test/worker.test.js`. External model availability is not live-tested. | Implemented and locally tested; live provider setup blocked |
+| Provider routing | Free-only confirmations and paid OpenRouter model rejection have tests in `test/security.test.js`; live account quotas/billing state are outside code. | Implemented and locally tested; owner confirmation required |
+| Knowledge/research | Mock Blogger feed fixture tests cover canonical URL normalization, script removal, changed-content updates, idempotent repeat, complete-feed stale deactivation and preservation on failed sync. Optional Tavily is disabled by default and live calls are not run by `npm test`. | Sync locally tested; live Blogger/search unverified |
+| Service requests/privacy | Separate prepare/confirm flow, encryption, idempotency and safe payload validation are tested. Live D1 retention execution is not verified. | Implemented and locally tested; remote storage blocked |
+| Admin/security | Signed sessions, CSRF/origin checks and unauthorized route behavior have tests. Live Cloudflare rate-limit binding behavior is not exercised locally. | Implemented and locally tested; production configuration unverified |
+| Blogger widget | Shadow DOM, responsive/reduced-motion/accessibility source checks plus message source/origin and close/minimize/expand behavior tests. Blogger installation itself is not verified. | Implemented and locally tested; live install blocked |
+| Deploy/D1 | `wrangler.jsonc` still has `REPLACE_WITH_CLOUDFLARE_D1_DATABASE_ID`. The canceled GitHub deploy run's `wrangler d1 migrations apply ... --remote` step reported missing `CLOUDFLARE_API_TOKEN`; the Worker deploy step did not run. Remote migration history was not queried. The deploy workflow is now manual-only and preflights config before migration. | Blocked; do not deploy until remote state is established |
+
+The historical Phase A and subsequent architecture notes remain useful as design context, but current behavior and verification claims should be taken from the source, tests, and checkpoint above.
+
 ## Phase A — Repository audit
 
 ### Existing repository state

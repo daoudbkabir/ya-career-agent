@@ -71,7 +71,7 @@ async function handleChat(request, env) {
   if (needsWebSearch(message) && !research.configured) messages[0].content += '\n\nLive external web search is not configured. Do not claim to have searched the live web. Answer from supplied knowledge and ask the visitor to check official sites.';
   if (research.exhausted) messages[0].content += '\n\nThe optional free search allowance is exhausted. Do not claim a fresh live search was performed.';
   const result = await chatWithProviders({ env, messages, db: env.CHAT_DB, day });
-  if (result.error) return json({ error: result.error, code: result.code }, result.status);
+  if (result.error) return json({ error: result.error, code: result.code }, result.status, result.retryAfter ? { 'Retry-After': String(result.retryAfter) } : {});
   const sourceList = evidence.map(({ title,url,label }) => ({ title,url,label }));
   const stream = new ReadableStream({
     async start(controller) {

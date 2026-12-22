@@ -50,7 +50,7 @@ Cloudflare, Gemini, Groq, OpenRouter, Tavily ও ntfy managed service; সবগ
 
    Admin password-এ অন্তত 20 random character, session key-তে অন্তত 32 character দিন। Request encryption key হবে 32 random byte-এর base64 রূপ। Key নিরাপদে backup রাখুন; হারালে পুরোনো request পড়া যাবে না। Chat-এ বা Git-এ secret দেবেন না।
 6. Optional: Tavily free key `TAVILY_API_KEY` দিন; free account ও billing off নিশ্চিত করে তবেই `TAVILY_FREE_TIER_CONFIRMED=true` দিন। Optional `NTFY_TOPIC` random রাখুন।
-7. GitHub Actions-এ deploy workflow চালান। আগে CI, পরে D1 migration ও Worker deploy হবে।
+7. Pending migration state যাচাই ও owner-side configuration শেষ না হওয়া পর্যন্ত deploy workflow চালাবেন না। প্রস্তুত হলে GitHub Actions থেকে **Deploy Youth Academy Career Agent → Run workflow** হাতে চালান। এখন workflow push-এ স্বয়ংক্রিয়ভাবে চলে না। Cloudflare token/account ID না থাকলে বা D1 ID placeholder থাকলে remote migration শুরুর আগেই preflight থামাবে।
 8. Worker URL-এর `/healthz`, `/`, `/admin.html` খুলুন। Admin login করে manual Blogger feed sync চালান।
 9. [`public/blogger-install.html`](public/blogger-install.html)-এর snippet-এ Worker URL বসিয়ে Blogger-এ **Layout → Add a Gadget → HTML/JavaScript**-এ paste করুন। এটি opportunity banner সরায় না। Private/signed-out browser-এ site test করুন।
 

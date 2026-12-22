@@ -19,14 +19,15 @@
     <button class="launcher" id="launcher" type="button" aria-label="Open Youth Academy career assistant" aria-expanded="false">${sloth}</button>`;
   const panel=shadow.getElementById('panel'), frame=shadow.getElementById('frame'), launcher=shadow.getElementById('launcher'), greeting=shadow.getElementById('greeting');
   let expanded=false;
-  const close=()=>{panel.classList.remove('open');panel.setAttribute('aria-hidden','true');launcher.setAttribute('aria-expanded','false');launcher.focus()};
+  const setExpanded=value=>{expanded=Boolean(value);panel.classList.toggle('expanded',expanded);shadow.getElementById('expand').setAttribute('aria-label',expanded?'Restore chat size':'Expand chat');try{frame.contentWindow.postMessage({type:'ya-chat-expand',expanded},origin)}catch{}};
+  const close=()=>{setExpanded(false);panel.classList.remove('open');panel.setAttribute('aria-hidden','true');launcher.setAttribute('aria-expanded','false');launcher.focus()};
   const open=()=>{if(!frame.src) frame.src=new URL('/',base).toString();panel.classList.add('open');panel.setAttribute('aria-hidden','false');launcher.setAttribute('aria-expanded','true');greeting.classList.remove('visible');shadow.getElementById('min').focus()};
   launcher.addEventListener('click',()=>panel.classList.contains('open')?close():open());
   shadow.getElementById('close').addEventListener('click',close);
   shadow.getElementById('min').addEventListener('click',close);
-  shadow.getElementById('expand').addEventListener('click',event=>{expanded=!expanded;panel.classList.toggle('expanded',expanded);event.currentTarget.setAttribute('aria-label',expanded?'Restore chat size':'Expand chat')});
+  shadow.getElementById('expand').addEventListener('click',()=>setExpanded(!expanded));
   shadow.addEventListener('keydown',event=>{if(event.key==='Escape'&&panel.classList.contains('open'))close()});
-  window.addEventListener('message',event=>{if(event.source!==frame.contentWindow||event.origin!==origin||event.data?.type!=='ya-chat-expand')return;expanded=Boolean(event.data.expanded);panel.classList.toggle('expanded',expanded);shadow.getElementById('expand').setAttribute('aria-label',expanded?'Restore chat size':'Expand chat')});
+  window.addEventListener('message',event=>{if(event.source!==frame.contentWindow||event.origin!==origin)return;if(event.data?.type==='ya-chat-close'){close();return}if(event.data?.type!=='ya-chat-expand')return;setExpanded(event.data.expanded)});
   window.setTimeout(()=>{if(!panel.classList.contains('open'))greeting.classList.add('visible')},greetingDelay);
 })();
 

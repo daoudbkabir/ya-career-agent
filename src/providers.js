@@ -38,6 +38,7 @@ export async function chatWithProviders({ env, messages, db, day }) {
   const providers = configuredProviders(env, settings);
   if (!providers.length) return { error: 'No verified free AI provider is configured.', code: 'provider_unavailable', status: 503 };
   const failures = [];
+  let retryAfter = 0;
   for (const provider of providers) {
     const cap = positiveInt(settings[`${provider.id}_daily_cap`] || env[`${provider.id.toUpperCase()}_DAILY_CAP`], 50, 10000);
     const reserved = await reserveProviderCall(db, day, provider.id, cap);
@@ -52,6 +53,7 @@ export async function chatWithProviders({ env, messages, db, day }) {
       });
       if (!response.ok) {
         const status = response.status;
+        if (status === 429 || status >= 500) retryAfter = Math.max(retryAfter, parseRetryAfter(response.headers.get('Retry-After')));
         await recordProviderOutcome(db, day, provider.id, false);
         failures.push(`${provider.id}: HTTP ${status}`);
         continue;
@@ -73,7 +75,7 @@ export async function chatWithProviders({ env, messages, db, day }) {
     }
   }
   console.warn('All verified free providers unavailable:', failures.join(', '));
-  return { error: 'The configured free AI services are unavailable or out of quota. Please try again later.', code: 'free_quota_unavailable', status: 503 };
+  return { error: 'The configured free AI services are unavailable or out of quota. Please try again later.', code: 'free_quota_unavailable', status: 503, retryAfter: retryAfter || undefined };
 }
 
 function textStream(answer, db, day, provider) {
@@ -150,6 +152,12 @@ async function readSettings(db) {
 function positiveInt(value, fallback, max) {
   const n = Number(value);
   return Number.isInteger(n) && n > 0 ? Math.min(n, max) : fallback;
+}
+
+function parseRetryAfter(value) {
+  if (!value) return 0;
+  const seconds = /^\d+$/.test(value.trim()) ? Number(value.trim()) : Math.ceil((Date.parse(value) - Date.now()) / 1000);
+  return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 3600) : 0;
 }
 
 export async function dailyUsage(db, day) {

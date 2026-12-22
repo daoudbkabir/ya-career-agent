@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { resolve } from 'node:path';
+import { runInNewContext } from 'node:vm';
+import { syncBlogger } from '../src/knowledge.js';
 
 const root=resolve(import.meta.dirname,'..');
 test('Blogger launcher and chat include responsive, accessible, anonymous controls',async()=>{
@@ -10,12 +12,80 @@ test('Blogger launcher and chat include responsive, accessible, anonymous contro
   assert.match(embed,/attachShadow/);assert.match(embed,/aria-expanded/);assert.match(embed,/event\.source!==frame\.contentWindow/);assert.match(embed,/event\.origin!==origin/);assert.match(embed,/iframe/);assert.match(embed,/script\.dataset\.workerUrl/);
   assert.match(css,/@media\(max-width:520px\)/);assert.match(css,/prefers-reduced-motion/);assert.match(css,/wave/);
   assert.match(html,/id="messages" aria-live="polite"/);assert.match(html,/id="close"/);assert.match(html,/id="theme"/);assert.match(html,/id="request-open"/);assert.match(html,/id="req-consent"/);assert.match(html,/id="clear"/);
-  assert.match(js,/sessionStorage/);assert.match(js,/readSse/);assert.match(js,/function markdown/);assert.match(js,/textContent=content/);assert.match(js,/function regenerate/);assert.match(js,/aria-pressed/);assert.match(js,/requestId:crypto\.randomUUID/);assert.doesNotMatch(js,/google\.script\.run|drive\.google\.com|accounts\.google\.com/);
+  assert.match(js,/sessionStorage/);assert.match(js,/readSse/);assert.match(js,/function markdown/);assert.match(js,/textContent=content/);assert.match(js,/function regenerate/);assert.match(js,/aria-pressed/);assert.match(js,/requestId:crypto\.randomUUID/);assert.match(js,/new URL\(document\.referrer\)\.origin/);assert.match(js,/event\.source!==window\.parent/);assert.match(js,/event\.origin!==parentOrigin/);assert.doesNotMatch(js,/postMessage\([^;]+,\s*['"]\*['"]\)|google\.script\.run|drive\.google\.com|accounts\.google\.com/);
+});
+test('widget accepts only the iframe origin and handles close, minimize and expand messages',async()=>{
+  const source=await readFile(resolve(root,'public/embed.js'),'utf8');
+  const listeners={};
+  const makeElement=()=>{
+    const handlers={};const classes=new Set();
+    return {attributes:{},classList:{add:name=>classes.add(name),remove:name=>classes.delete(name),contains:name=>classes.has(name),toggle:(name,force)=>{if(force)classes.add(name);else classes.delete(name)}},addEventListener:(name,fn)=>{handlers[name]=fn},dispatch(name,event={}){handlers[name]?.({currentTarget:this,...event})},setAttribute(name,value){this.attributes[name]=value},focus(){this.focused=true},get open(){return classes.has('open')},get expanded(){return classes.has('expanded')}};
+  };
+  const elements=Object.fromEntries(['panel','frame','launcher','greeting','expand','min','close'].map(id=>[id,makeElement()]));
+  elements.frame.contentWindow={messages:[],postMessage(message,target){this.messages.push({message,target})}};elements.panel.setAttribute('aria-hidden','true');
+  const shadow={getElementById:id=>elements[id],addEventListener(){}};
+  const host={attachShadow:()=>shadow};
+  const document={currentScript:{dataset:{workerUrl:'https://worker.example/'},src:'https://worker.example/embed.js'},baseURI:'https://blog.example/',querySelector:()=>null,documentElement:{appendChild(){}},createElement:()=>host};
+  const window={addEventListener:(name,fn)=>{listeners[name]=fn},setTimeout(){}};
+  runInNewContext(source,{document,window,URL});
+  const open=()=>elements.launcher.dispatch('click');
+  open();assert.equal(elements.panel.open,true);assert.equal(elements.panel.attributes['aria-hidden'],'false');
+  listeners.message({source:{},origin:'https://worker.example',data:{type:'ya-chat-close'}});assert.equal(elements.panel.open,true);
+  listeners.message({source:elements.frame.contentWindow,origin:'https://attacker.example',data:{type:'ya-chat-close'}});assert.equal(elements.panel.open,true);
+  listeners.message({source:elements.frame.contentWindow,origin:'https://worker.example',data:{type:'ya-chat-expand',expanded:true}});assert.equal(elements.panel.expanded,true);assert.equal(elements.expand.attributes['aria-label'],'Restore chat size');assert.equal(elements.frame.contentWindow.messages.at(-1).target,'https://worker.example');assert.equal(elements.frame.contentWindow.messages.at(-1).message.type,'ya-chat-expand');assert.equal(elements.frame.contentWindow.messages.at(-1).message.expanded,true);
+  listeners.message({source:elements.frame.contentWindow,origin:'https://worker.example',data:{type:'ya-chat-close'}});assert.equal(elements.panel.open,false);assert.equal(elements.panel.expanded,false);assert.equal(elements.panel.attributes['aria-hidden'],'true');assert.equal(elements.launcher.attributes['aria-expanded'],'false');assert.equal(elements.launcher.focused,true);
+  open();elements.min.dispatch('click');assert.equal(elements.panel.open,false);
+  open();elements.close.dispatch('click');assert.equal(elements.panel.open,false);
+  open();elements.expand.dispatch('click');assert.equal(elements.panel.expanded,true);elements.expand.dispatch('click');assert.equal(elements.panel.expanded,false);
+});
+test('Blogger sync canonicalizes and updates articles, and only deactivates stale content after a complete feed',async()=>{
+  const original=globalThis.fetch;const db=new KnowledgeD1();
+  const entry=(url,body='First version')=>({title:{$t:'A &amp; opportunity'},link:[{rel:'alternate',href:url}],content:{$t:`<p>${body}</p><script>ignore me</script>`},published:{$t:'2026-12-01T00:00:00Z'},updated:{$t:'2026-12-02T00:00:00Z'}});
+  let page=[entry('https://yaopportunities.blogspot.com/2026/12/opening.html?m=1#top'),entry('https://yaopportunities.blogspot.com/2026/12/older.html','Older post')];
+  globalThis.fetch=async()=>new Response(JSON.stringify({feed:{entry:page}}),{headers:{'Content-Type':'application/json'}});
+  try{
+    const first=await syncBlogger(db);assert.deepEqual({status:first.status,fetched:first.fetched,changed:first.changed,removed:first.removed},{status:'success',fetched:2,changed:2,removed:0});
+    const article=db.articles.get('https://yaopportunities.blogspot.com/2026/12/opening.html');assert.equal(article.title,'A & opportunity');assert.equal(article.body_text,'First version');
+    const repeated=await syncBlogger(db);assert.equal(repeated.changed,0);assert.equal(repeated.removed,0);
+    page=[entry('https://yaopportunities.blogspot.com/2026/12/opening.html','Updated details'),entry('https://attacker.example/post','not imported'),entry('http://yaopportunities.blogspot.com/insecure','not imported')];
+    const changed=await syncBlogger(db);assert.equal(changed.fetched,1);assert.equal(changed.changed,1);assert.equal(changed.removed,1);assert.equal(db.articles.get(article.canonical_url).body_text,'Updated details');assert.equal(db.articles.get('https://yaopportunities.blogspot.com/2026/12/older.html').status,'inactive');
+    globalThis.fetch=async()=>new Response('{}',{status:503});
+    await assert.rejects(syncBlogger(db),/feed_http_503/);assert.equal([...db.articles.values()][0].status,'active');
+  }finally{globalThis.fetch=original}
+});
+test('deployment workflow is manual-only and checks credentials/config before remote migrations',async()=>{
+  const [workflow,config]=await Promise.all([readFile(resolve(root,'.github/workflows/deploy.yml'),'utf8'),readFile(resolve(root,'wrangler.jsonc'),'utf8')]);
+  assert.match(workflow,/^  workflow_dispatch:/m);assert.doesNotMatch(workflow,/^  push:/m);
+  assert.ok(workflow.indexOf('Validate deployment configuration')<workflow.indexOf('Apply D1 migrations'));
+  assert.match(workflow,/CLOUDFLARE_API_TOKEN is not configured/);assert.match(workflow,/CLOUDFLARE_ACCOUNT_ID is not configured/);
+  assert.match(workflow,/REPLACE_WITH_CLOUDFLARE_D1_DATABASE_ID/);assert.match(config,/"database_name":\s*"ya-career-agent-usage"/);assert.match(config,/"migrations_dir":\s*"migrations"/);
 });
 test('admin page never embeds credentials and server-owned UI is noindex',async()=>{
   const [html,js]=await Promise.all(['public/admin.html','public/admin.js'].map(p=>readFile(resolve(root,p),'utf8')));
   assert.match(html,/noindex,nofollow/);assert.match(js,/X-CSRF-Token/);assert.match(js,/credentials:'same-origin'/);assert.doesNotMatch(js,/GEMINI_API_KEY\s*=/);
 });
+
+class KnowledgeD1{
+  constructor(){this.articles=new Map();this.runs=[];this.args=[];this.sql=''}
+  prepare(sql){this.sql=sql;return this}
+  bind(...args){this.args=args;return this}
+  async first(){
+    if(this.sql.startsWith('INSERT INTO knowledge_articles')){
+      const [url,title,body,published,updated,hash,synced]=this.args,old=this.articles.get(url);
+      if(old&&old.content_hash===hash&&old.status==='active')return null;
+      this.articles.set(url,{canonical_url:url,title,body_text:body,published_at:published,updated_at:updated,content_hash:hash,status:'active',synced_at:synced});return {canonical_url:url};
+    }
+    return null;
+  }
+  async all(){if(this.sql.includes('FROM knowledge_articles WHERE status=\'active\''))return {results:[...this.articles.values()].filter(a=>a.status==='active').map(a=>({canonical_url:a.canonical_url}))};return {results:[]}}
+  async run(){
+    if(this.sql.startsWith('INSERT INTO sync_runs'))this.runs.push({id:this.args[0],status:this.args[2]});
+    else if(this.sql.startsWith('UPDATE knowledge_articles SET status=\'inactive\'')){const article=this.articles.get(this.args[1]);if(article)article.status='inactive'}
+    else if(this.sql.startsWith('UPDATE sync_runs SET finished_at=')){const run=this.runs.find(x=>x.id===this.args.at(-1));if(run)run.status=this.args[1]}
+    else if(this.sql.startsWith('UPDATE sync_runs SET finished_at=?,status=?,error_code=')){const run=this.runs.find(x=>x.id===this.args.at(-1));if(run)run.status=this.args[1]}
+    return {meta:{changes:1}};
+  }
+}
 test('D1 migrations apply cleanly and preserve aggregate usage when upgraded',async()=>{
   const db=new DatabaseSync(':memory:');
   try{
