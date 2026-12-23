@@ -23,7 +23,7 @@
     {
       "binding": "CHAT_DB",
       "database_name": "ya-career-agent-usage",
-      "database_id": "REPLACE_WITH_CLOUDFLARE_D1_DATABASE_ID",
+      "database_id": "7c217306-d143-4a94-862d-20f0df7950c2",
       "migrations_dir": "migrations"
     }
   ],
