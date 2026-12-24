@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assessMigrationState, parseAppliedLedgerRows, parseMigrationInventory, parseWranglerJson, validateApproval } from '../scripts/d1-migration-gate.mjs';
+import { assessMigrationState, findConfiguredDatabase, parseAppliedLedgerRows, parseMigrationInventory, parseWranglerJson, validateApproval, validateInspectionCredentials } from '../scripts/d1-migration-gate.mjs';
 
 const databaseId = '12345678-1234-4234-8234-123456789abc';
 const revision = 'a'.repeat(40);
@@ -70,4 +70,24 @@ test('approval requires exact UUID, fresh fingerprint, and explicit reviewed aut
   assert.throws(() => validateApproval({ ...approved, suppliedFingerprint: '0'.repeat(64) }), /stale/);
   assert.throws(() => validateApproval({ ...approved, suppliedFingerprint: '' }), /stale/);
   assert.throws(() => validateApproval({ ...approved, confirmation: '' }), /Explicit/);
+});
+
+test('inspection credential checks identify each missing or malformed Actions setting', () => {
+  assert.throws(() => validateInspectionCredentials({ token: '', accountId: 'a'.repeat(32) }), /secret CLOUDFLARE_D1_READ_TOKEN/);
+  assert.throws(() => validateInspectionCredentials({ token: 'test-only', accountId: '' }), /variable CLOUDFLARE_ACCOUNT_ID/);
+  assert.throws(() => validateInspectionCredentials({ token: 'test-only', accountId: 'bad' }), /CLOUDFLARE_ACCOUNT_ID is malformed/);
+  assert.equal(validateInspectionCredentials({ token: 'test-only', accountId: 'a'.repeat(32) }), true);
+});
+
+test('database lookup confirms UUID and name and classifies Cloudflare API failures without exposing response bodies', async () => {
+  const args = { token: 'test-only', accountId: 'a'.repeat(32), databaseId, databaseName: 'ya-career-agent-usage' };
+  const ok = async () => ({ ok: true, status: 200, json: async () => ({ success: true, result: [{ uuid: databaseId, name: args.databaseName }] }) });
+  assert.equal((await findConfiguredDatabase({ ...args, fetchImpl: ok })).uuid, databaseId);
+  const failure = status => async () => ({ ok: false, status, json: async () => ({ errors: [{ message: 'sensitive server detail' }] }) });
+  await assert.rejects(findConfiguredDatabase({ ...args, fetchImpl: failure(401) }), /rejected CLOUDFLARE_D1_READ_TOKEN/);
+  await assert.rejects(findConfiguredDatabase({ ...args, fetchImpl: failure(403) }), /denied D1 database lookup/);
+  await assert.rejects(findConfiguredDatabase({ ...args, fetchImpl: failure(404) }), /could not find the account or D1 database/);
+  await assert.rejects(findConfiguredDatabase({ ...args, fetchImpl: failure(500) }), /HTTP 500/);
+  await assert.rejects(findConfiguredDatabase({ ...args, fetchImpl: async () => { throw new Error('sensitive server detail'); } }), /Could not reach/);
+  await assert.rejects(findConfiguredDatabase({ ...args, fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ success: true, result: [{ uuid: 'different', name: args.databaseName }] }) }) }), /not found exactly once/);
 });

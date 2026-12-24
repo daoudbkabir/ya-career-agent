@@ -34,7 +34,7 @@ jobs:
       - name: Reinspect remote D1 and validate fingerprint-bound approval
         run: npm run d1:authorize
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           APPROVED_D1_DATABASE_ID: ${{ inputs.approved_database_id }}
           APPROVED_MIGRATION_FINGERPRINT: ${{ inputs.migration_fingerprint }}

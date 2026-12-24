@@ -80,18 +80,62 @@ async function configuredDatabase() {
 }
 
 function runWrangler(args) {
-  const result = spawnSync('npx', ['--yes', 'wrangler@4', ...args], { encoding: 'utf8', env: process.env, maxBuffer: 2 * 1024 * 1024 });
-  if (result.error || result.status !== 0) throw new Error('Read-only Wrangler D1 inspection failed; refusing to continue.');
+  const result = spawnSync('npx', ['--yes', 'wrangler@4', ...args], {
+    encoding: 'utf8',
+    env: { ...process.env, CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_D1_READ_TOKEN },
+    maxBuffer: 2 * 1024 * 1024,
+  });
+  if (result.error || result.status !== 0) {
+    const diagnostic = `${result.stderr ?? ''} ${result.stdout ?? ''}`;
+    if (/401|unauthorized|invalid.{0,20}token|authentication/i.test(diagnostic)) throw new Error('Cloudflare rejected the D1 read token. Check that it is active and valid.');
+    if (/403|forbidden|permission|access denied/i.test(diagnostic)) throw new Error('Cloudflare denied D1 query access. Check the token has D1 Read permission for the configured account.');
+    if (/404|not found|unknown account|database.{0,20}(missing|not found|does not exist)/i.test(diagnostic)) throw new Error('Cloudflare could not find the configured account or D1 database for the read-only query.');
+    throw new Error('Read-only Cloudflare D1 query failed. Check the account, database, and D1 Read access.');
+  }
   return result.stdout;
 }
 
+export function validateInspectionCredentials({ token, accountId }) {
+  if (!token) throw new Error('Missing GitHub Actions secret CLOUDFLARE_D1_READ_TOKEN. Add it under Settings → Secrets and variables → Actions → Repository secrets.');
+  if (!accountId) throw new Error('Missing GitHub Actions variable CLOUDFLARE_ACCOUNT_ID. Add it under Settings → Secrets and variables → Actions → Repository variables.');
+  if (!/^[0-9a-f]{32}$/i.test(accountId)) throw new Error('CLOUDFLARE_ACCOUNT_ID is malformed. Use the 32-character account ID for the account that owns the configured D1 database.');
+  return true;
+}
+
+export async function findConfiguredDatabase({ token, accountId, databaseId, databaseName, fetchImpl = fetch }) {
+  const url = new URL(`https://api.cloudflare.com/client/v4/accounts/${accountId}/d1/database`);
+  url.searchParams.set('name', databaseName);
+  url.searchParams.set('per_page', '10000');
+  let response;
+  try {
+    response = await fetchImpl(url, { headers: { Authorization: `Bearer ${token}` } });
+  } catch {
+    throw new Error('Could not reach the Cloudflare D1 database lookup API. Check network access and retry.');
+  }
+  if (response.status === 401) throw new Error('Cloudflare rejected CLOUDFLARE_D1_READ_TOKEN. Check that the token is active and valid.');
+  if (response.status === 403) throw new Error('Cloudflare denied D1 database lookup. Check CLOUDFLARE_ACCOUNT_ID and grant the token D1 Read permission for that account.');
+  if (response.status === 404) throw new Error('Cloudflare could not find the account or D1 database. Check CLOUDFLARE_ACCOUNT_ID and the configured database UUID.');
+  if (!response.ok) throw new Error(`Cloudflare D1 database lookup failed with HTTP ${response.status}.`);
+  let payload;
+  try { payload = await response.json(); } catch { throw new Error('Cloudflare D1 database lookup returned malformed JSON.'); }
+  if (payload?.success !== true || !Array.isArray(payload.result)) throw new Error('Cloudflare D1 database lookup returned an unrecognized response.');
+  const matches = payload.result.filter(item => (item.uuid ?? item.id) === databaseId && item.name === databaseName);
+  if (matches.length !== 1) throw new Error('The configured D1 UUID and database name were not found exactly once in the configured Cloudflare account. Check CLOUDFLARE_ACCOUNT_ID and database configuration.');
+  return matches[0];
+}
+
 async function inspectRemote(db) {
-  if (!process.env.CLOUDFLARE_API_TOKEN || !process.env.CLOUDFLARE_ACCOUNT_ID) throw new Error('Cloudflare inspection credentials are not configured.');
-  if (!/^[0-9a-f]{32}$/i.test(process.env.CLOUDFLARE_ACCOUNT_ID)) throw new Error('CLOUDFLARE_ACCOUNT_ID is malformed.');
-  const tableResults = parseWranglerJson(runWrangler(['d1', 'execute', db.database_name, '--remote', '--json', '--command', "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'd1_migrations'"]));
+  validateInspectionCredentials({ token: process.env.CLOUDFLARE_D1_READ_TOKEN, accountId: process.env.CLOUDFLARE_ACCOUNT_ID });
+  await findConfiguredDatabase({
+    token: process.env.CLOUDFLARE_D1_READ_TOKEN,
+    accountId: process.env.CLOUDFLARE_ACCOUNT_ID,
+    databaseId: db.database_id,
+    databaseName: db.database_name,
+  });
+  const tableResults = parseWranglerJson(runWrangler(['d1', 'execute', db.database_id, '--remote', '--json', '--command', "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'd1_migrations'"]));
   if (tableResults.length > 1 || (tableResults.length === 1 && tableResults[0].name !== 'd1_migrations')) throw new Error('Migration ledger table inspection returned an ambiguous result.');
   if (!tableResults.length) return { ledgerExists: false, applied: [] };
-  const rows = parseWranglerJson(runWrangler(['d1', 'execute', db.database_name, '--remote', '--json', '--command', 'SELECT id, name FROM d1_migrations ORDER BY id']));
+  const rows = parseWranglerJson(runWrangler(['d1', 'execute', db.database_id, '--remote', '--json', '--command', 'SELECT id, name FROM d1_migrations ORDER BY id']));
   return { ledgerExists: true, applied: parseAppliedLedgerRows(rows) };
 }
 

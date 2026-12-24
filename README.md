@@ -51,7 +51,7 @@ Cloudflare, Google, Groq, OpenRouter, Tavily, and ntfy hosted services are manag
 
 1. Fork/clone this public repository and use a Cloudflare account on the **Free** plan. Do not add a payment method or enable a paid plan.
 2. Create a D1 database named `ya-career-agent-usage`; copy its database ID into `wrangler.jsonc` instead of `REPLACE_WITH_CLOUDFLARE_D1_DATABASE_ID`.
-3. Add GitHub repository secret `CLOUDFLARE_D1_READ_TOKEN` with read-only D1 access for inspection. Add repository secret `CLOUDFLARE_API_TOKEN` scoped to Workers Scripts edit and D1 edit for the deployment workflow only. Add repository variable `CLOUDFLARE_ACCOUNT_ID` for that same account.
+3. Add GitHub repository secret `CLOUDFLARE_D1_READ_TOKEN` with the Cloudflare `D1 Read` permission for inspection. Add repository variable `CLOUDFLARE_ACCOUNT_ID` with the 32-character account ID that owns the database. The inspection workflow checks the D1 UUID and name in that account before issuing read-only SQL queries. For deployment only, add repository secret `CLOUDFLARE_API_TOKEN` scoped to Workers Scripts edit and D1 edit.
 4. Create new provider keys (keys from Apps Script cannot be read back). Only enable them after checking the provider account has no billing or paid upgrade. Current adapter model IDs are Gemini `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, or `gemini-2.5-flash-lite`; Groq `openai/gpt-oss-20b` or `openai/gpt-oss-120b`; OpenRouter `openrouter/free` or a currently available ID ending in `:free`. The code rejects unlisted Gemini/Groq models and non-free OpenRouter IDs. Model/provider availability and free eligibility can change; account confirmation remains required.
 
    Add only the provider secrets you intend to use:
@@ -83,7 +83,7 @@ Cloudflare, Google, Groq, OpenRouter, Tavily, and ntfy hosted services are manag
 
 | Name | Type | Required | Purpose |
 | --- | --- | --- | --- |
-| `CLOUDFLARE_D1_READ_TOKEN` | GitHub secret | inspection | Read-only D1 inspection; must not include edit/deploy permissions. |
+| `CLOUDFLARE_D1_READ_TOKEN` | GitHub secret | inspection and pre-deploy reinspection | Cloudflare D1 Read permission only. The workflow maps it to Wrangler's standard token variable only for read-only SQL queries. |
 | `CLOUDFLARE_API_TOKEN` | GitHub secret | deploy | D1 edit and Worker Scripts edit, used only after fingerprint approval. |
 | `CLOUDFLARE_ACCOUNT_ID` | GitHub variable | inspection and deploy | Cloudflare account that owns the Worker and D1. |
 | `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY` | Worker secrets | at least one | Provider keys; use free-only accounts and keep billing disabled. |

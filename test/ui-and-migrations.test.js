@@ -62,6 +62,10 @@ test('D1 inspection is read-only and deployment is manual, serialized, and finge
   ]);
   for(const workflow of [deploy,inspect]){assert.match(workflow,/^  workflow_dispatch:/m);assert.doesNotMatch(workflow,/^  push:/m);}
   assert.match(inspect,/CLOUDFLARE_D1_READ_TOKEN/);assert.match(inspect,/npm run verify/);assert.match(inspect,/npm run d1:inspect/);
+  assert.match(inspect,/CLOUDFLARE_D1_READ_TOKEN:\s*\$\{\{\s*secrets\.CLOUDFLARE_D1_READ_TOKEN\s*\}\}/);
+  assert.match(inspect,/CLOUDFLARE_ACCOUNT_ID:\s*\$\{\{\s*vars\.CLOUDFLARE_ACCOUNT_ID\s*\}\}/);
+  assert.match(deploy,/CLOUDFLARE_D1_READ_TOKEN:\s*\$\{\{\s*secrets\.CLOUDFLARE_D1_READ_TOKEN\s*\}\}/);
+  assert.match(gate,/process\.env\.CLOUDFLARE_D1_READ_TOKEN/);
   assert.doesNotMatch(inspect,/d1 migrations apply|wrangler@4 deploy|npm run d1:authorize/);
   assert.match(gate,/SELECT name FROM sqlite_master/);assert.match(gate,/SELECT id, name FROM d1_migrations ORDER BY id/);assert.doesNotMatch(gate,/d1', 'migrations', 'apply|wrangler@4 deploy/);
   assert.match(deploy,/approved_database_id/);assert.match(deploy,/migration_fingerprint/);assert.match(deploy,/APPROVE_D1_AND_WORKER_DEPLOY/);
