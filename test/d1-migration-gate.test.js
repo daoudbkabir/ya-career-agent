@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assessMigrationState, findConfiguredDatabase, parseAppliedLedgerRows, parseMigrationInventory, parseWranglerJson, validateApproval, validateInspectionCredentials } from '../scripts/d1-migration-gate.mjs';
+import { assessMigrationState, expectedSchemaObjects, findConfiguredDatabase, parseAppliedLedgerRows, parseMigrationInventory, parseSchemaObjects, parseWranglerJson, validateApproval, validateInspectionCredentials } from '../scripts/d1-migration-gate.mjs';
 
 const databaseId = '12345678-1234-4234-8234-123456789abc';
 const revision = 'a'.repeat(40);
 const inventory = ['0001_usage.sql', '0002_v1.sql', '0003_retention_indexes.sql'];
 const fileHashes = Object.fromEntries(inventory.map((name, index) => [name, String(index + 1).repeat(64)]));
-const assess = (applied, ledgerExists = applied.length > 0) => assessMigrationState({ databaseId, revision, inventory, fileHashes, applied, ledgerExists });
+const assess = (applied, ledgerExists = applied.length > 0, schemaObjects = expectedSchemaObjects(applied, ledgerExists)) => assessMigrationState({ databaseId, revision, inventory, fileHashes, applied, ledgerExists, schemaObjects });
 const jsonResult = results => JSON.stringify([{ success: true, results, meta: { duration: 1 } }]);
 
 test('parses Wrangler v4 D1 execute --json fixture and rejects malformed/unrecognized output', () => {
@@ -31,6 +31,15 @@ test('applied migration ledger rows require contiguous IDs and recognizable name
   assert.throws(() => parseAppliedLedgerRows([{ id: '1', name: inventory[0] }]), /malformed/);
 });
 
+test('schema inventory normalizes supported sqlite_master objects and rejects ambiguous rows', () => {
+  assert.deepEqual(parseSchemaObjects([{ type: 'table', name: 'daily_usage', tbl_name: 'daily_usage' }, { type: 'index', name: 'idx_usage', tbl_name: 'daily_usage' }]), [
+    { type: 'index', name: 'idx_usage', table: 'daily_usage' }, { type: 'table', name: 'daily_usage', table: 'daily_usage' },
+  ]);
+  assert.throws(() => parseSchemaObjects([{ type: 'table', name: 'sqlite_sequence', tbl_name: 'sqlite_sequence' }]), /internal object/);
+  assert.throws(() => parseSchemaObjects([{ type: 'view', name: '', tbl_name: '' }]), /malformed/);
+  assert.throws(() => parseSchemaObjects([{ type: 'table', name: 'daily_usage', tbl_name: 'daily_usage' }, { type: 'table', name: 'daily_usage', tbl_name: 'daily_usage' }]), /duplicate/);
+});
+
 test('fingerprint accepts fresh, complete, and legitimately partially applied migration states', () => {
   const fresh = assess([]);
   const emptyLedger = assess([], true);
@@ -48,15 +57,28 @@ test('migration state fails closed for unknown, duplicate, unordered, and missin
   assert.throws(() => assess(['0009_unknown.sql']), /Unexpected/);
   assert.throws(() => assess(['0001_usage.sql', '0001_usage.sql']), /Duplicate/);
   assert.throws(() => assess(['0001_usage.sql', '0003_retention_indexes.sql']), /valid applied prefix/);
-  assert.throws(() => assessMigrationState({ databaseId, revision, inventory, fileHashes: {}, applied: [], ledgerExists: false }), /content hash/);
+  assert.throws(() => assessMigrationState({ databaseId, revision, inventory, fileHashes: {}, applied: [], ledgerExists: false, schemaObjects: [] }), /content hash/);
+});
+
+test('migration state fails closed when the ledger is absent but any application schema object exists', () => {
+  const legacy = [{ type: 'table', name: 'daily_usage', table: 'daily_usage' }];
+  assert.throws(() => assess([], false, legacy), /schema conflicts.*unexpected: table:daily_usage:daily_usage/);
+  assert.throws(() => assess([], false, [{ type: 'table', name: 'other_app_table', table: 'other_app_table' }]), /schema conflicts.*unexpected/);
+});
+
+test('migration state requires the exact schema for each applied prefix and ledger presence', () => {
+  const oneApplied = assess(inventory.slice(0, 1));
+  assert.deepEqual(oneApplied.schemaObjects, expectedSchemaObjects(inventory.slice(0, 1), true));
+  assert.throws(() => assess(inventory.slice(0, 1), true, expectedSchemaObjects(inventory.slice(0, 1), true).filter(object => object.name !== 'daily_usage')), /schema conflicts.*missing: table:daily_usage/);
+  assert.throws(() => assess([], true, []), /ledger presence/);
 });
 
 test('fingerprint changes with database, repository revision, or migration content', () => {
   const baseline = assess([]).fingerprint;
-  assert.notEqual(assessMigrationState({ databaseId: 'abcdefab-1234-4234-8234-123456789abc', revision, inventory, fileHashes, applied: [], ledgerExists: false }).fingerprint, baseline);
-  assert.notEqual(assessMigrationState({ databaseId, revision: 'b'.repeat(40), inventory, fileHashes, applied: [], ledgerExists: false }).fingerprint, baseline);
+  assert.notEqual(assessMigrationState({ databaseId: 'abcdefab-1234-4234-8234-123456789abc', revision, inventory, fileHashes, applied: [], ledgerExists: false, schemaObjects: [] }).fingerprint, baseline);
+  assert.notEqual(assessMigrationState({ databaseId, revision: 'b'.repeat(40), inventory, fileHashes, applied: [], ledgerExists: false, schemaObjects: [] }).fingerprint, baseline);
   const changedHashes = { ...fileHashes, [inventory[0]]: 'f'.repeat(64) };
-  assert.notEqual(assessMigrationState({ databaseId, revision, inventory, fileHashes: changedHashes, applied: [], ledgerExists: false }).fingerprint, baseline);
+  assert.notEqual(assessMigrationState({ databaseId, revision, inventory, fileHashes: changedHashes, applied: [], ledgerExists: false, schemaObjects: [] }).fingerprint, baseline);
   assert.notEqual(assess(['0001_usage.sql']).fingerprint, baseline);
   assert.notEqual(assess([], true).fingerprint, baseline);
 });

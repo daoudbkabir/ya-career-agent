@@ -43,10 +43,67 @@ export function parseAppliedLedgerRows(rows) {
   });
 }
 
-export function assessMigrationState({ databaseId, revision, inventory, fileHashes, applied, ledgerExists }) {
+export function parseSchemaObjects(rows) {
+  if (!Array.isArray(rows)) throw new Error('Remote schema inventory output is malformed.');
+  const objects = rows.map(row => {
+    if (!row || !['table', 'index', 'view', 'trigger'].includes(row.type) || typeof row.name !== 'string' || !row.name || typeof row.tbl_name !== 'string') {
+      throw new Error('Remote schema inventory contains a malformed or unrecognized object.');
+    }
+    if (row.name.startsWith('sqlite_')) throw new Error('Remote schema inventory unexpectedly includes a SQLite internal object.');
+    return { type: row.type, name: row.name, table: row.tbl_name };
+  }).sort((a, b) => `${a.type}:${a.name}:${a.table}`.localeCompare(`${b.type}:${b.name}:${b.table}`));
+  const keys = objects.map(object => `${object.type}:${object.name}`);
+  if (new Set(keys).size !== keys.length) throw new Error('Remote schema inventory contains duplicate objects.');
+  return objects;
+}
+
+const APPLICATION_SCHEMA = [
+  [],
+  [{ type: 'table', name: 'daily_usage', table: 'daily_usage' }],
+  [
+    { type: 'table', name: 'admin_audit', table: 'admin_audit' },
+    { type: 'table', name: 'daily_usage', table: 'daily_usage' },
+    { type: 'table', name: 'faqs', table: 'faqs' },
+    { type: 'table', name: 'feedback', table: 'feedback' },
+    { type: 'table', name: 'knowledge_articles', table: 'knowledge_articles' },
+    { type: 'table', name: 'monthly_usage', table: 'monthly_usage' },
+    { type: 'table', name: 'service_requests', table: 'service_requests' },
+    { type: 'table', name: 'settings', table: 'settings' },
+    { type: 'table', name: 'sync_runs', table: 'sync_runs' },
+    { type: 'index', name: 'idx_articles_status_updated', table: 'knowledge_articles' },
+    { type: 'index', name: 'idx_requests_status_created', table: 'service_requests' },
+  ],
+  [
+    { type: 'table', name: 'admin_audit', table: 'admin_audit' },
+    { type: 'table', name: 'daily_usage', table: 'daily_usage' },
+    { type: 'table', name: 'faqs', table: 'faqs' },
+    { type: 'table', name: 'feedback', table: 'feedback' },
+    { type: 'table', name: 'knowledge_articles', table: 'knowledge_articles' },
+    { type: 'table', name: 'monthly_usage', table: 'monthly_usage' },
+    { type: 'table', name: 'service_requests', table: 'service_requests' },
+    { type: 'table', name: 'settings', table: 'settings' },
+    { type: 'table', name: 'sync_runs', table: 'sync_runs' },
+    { type: 'index', name: 'idx_admin_audit_created', table: 'admin_audit' },
+    { type: 'index', name: 'idx_articles_status_updated', table: 'knowledge_articles' },
+    { type: 'index', name: 'idx_feedback_created', table: 'feedback' },
+    { type: 'index', name: 'idx_requests_retention', table: 'service_requests' },
+    { type: 'index', name: 'idx_requests_status_created', table: 'service_requests' },
+    { type: 'index', name: 'idx_sync_runs_started', table: 'sync_runs' },
+  ],
+];
+
+export function expectedSchemaObjects(applied, ledgerExists) {
+  const stage = applied.length;
+  if (!Number.isSafeInteger(stage) || stage < 0 || stage >= APPLICATION_SCHEMA.length) throw new Error('Applied migration count is outside the supported repository schema.');
+  const objects = [...APPLICATION_SCHEMA[stage]];
+  if (ledgerExists) objects.push({ type: 'table', name: 'd1_migrations', table: 'd1_migrations' });
+  return objects.sort((a, b) => `${a.type}:${a.name}:${a.table}`.localeCompare(`${b.type}:${b.name}:${b.table}`));
+}
+
+export function assessMigrationState({ databaseId, revision, inventory, fileHashes, applied, ledgerExists, schemaObjects }) {
   if (!UUID.test(databaseId ?? '')) throw new Error('Target D1 database ID is not a UUID.');
   if (!/^[0-9a-f]{40,64}$/i.test(revision ?? '')) throw new Error('Repository revision is missing or malformed.');
-  if (!Array.isArray(inventory) || !Array.isArray(applied) || typeof ledgerExists !== 'boolean') throw new Error('Migration state is incomplete.');
+  if (!Array.isArray(inventory) || !Array.isArray(applied) || typeof ledgerExists !== 'boolean' || !Array.isArray(schemaObjects)) throw new Error('Migration state is incomplete.');
   const seen = new Set();
   for (const name of applied) {
     if (typeof name !== 'string' || !inventory.includes(name)) throw new Error(`Unexpected remote migration record: ${String(name)}`);
@@ -55,12 +112,21 @@ export function assessMigrationState({ databaseId, revision, inventory, fileHash
   }
   const expectedApplied = inventory.slice(0, applied.length);
   if (expectedApplied.some((name, index) => name !== applied[index])) throw new Error('Remote migration history is not a valid applied prefix of the repository migration set.');
+  if (ledgerExists !== schemaObjects.some(object => object.type === 'table' && object.name === 'd1_migrations')) throw new Error('Remote migration ledger presence does not match the schema inventory.');
+  const expectedObjects = expectedSchemaObjects(applied, ledgerExists);
+  if (JSON.stringify(schemaObjects) !== JSON.stringify(expectedObjects)) {
+    const expected = new Set(expectedObjects.map(object => `${object.type}:${object.name}:${object.table}`));
+    const actual = new Set(schemaObjects.map(object => `${object.type}:${object.name}:${object.table}`));
+    const unexpected = [...actual].filter(object => !expected.has(object));
+    const missing = [...expected].filter(object => !actual.has(object));
+    throw new Error(`Remote schema conflicts with migration history (unexpected: ${unexpected.join(', ') || 'none'}; missing: ${missing.join(', ') || 'none'}).`);
+  }
   const pending = inventory.slice(applied.length);
   const migrations = inventory.map(name => ({ name, sha256: fileHashes[name] }));
   if (migrations.some(item => !/^[0-9a-f]{64}$/.test(item.sha256 ?? ''))) throw new Error('Migration content hash is missing or malformed.');
-  const binding = { databaseId: databaseId.toLowerCase(), revision: revision.toLowerCase(), migrations, ledgerExists, applied, pending };
+  const binding = { databaseId: databaseId.toLowerCase(), revision: revision.toLowerCase(), migrations, ledgerExists, applied, pending, schemaObjects };
   const fingerprint = createHash('sha256').update(JSON.stringify(binding)).digest('hex');
-  return { databaseId: binding.databaseId, revision: binding.revision, inventory, ledgerExists, applied, pending, eligible: true, fingerprint };
+  return { databaseId: binding.databaseId, revision: binding.revision, inventory, ledgerExists, applied, pending, schemaObjects, eligible: true, fingerprint };
 }
 
 export function validateApproval({ suppliedDatabaseId, configuredDatabaseId, suppliedFingerprint, expectedFingerprint, confirmation }) {
@@ -132,11 +198,11 @@ async function inspectRemote(db) {
     databaseId: db.database_id,
     databaseName: db.database_name,
   });
-  const tableResults = parseWranglerJson(runWrangler(['d1', 'execute', db.database_id, '--remote', '--json', '--command', "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'd1_migrations'"]));
-  if (tableResults.length > 1 || (tableResults.length === 1 && tableResults[0].name !== 'd1_migrations')) throw new Error('Migration ledger table inspection returned an ambiguous result.');
-  if (!tableResults.length) return { ledgerExists: false, applied: [] };
+  const schemaObjects = parseSchemaObjects(parseWranglerJson(runWrangler(['d1', 'execute', db.database_id, '--remote', '--json', '--command', "SELECT type, name, tbl_name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"])));
+  const ledgerExists = schemaObjects.some(object => object.type === 'table' && object.name === 'd1_migrations');
+  if (!ledgerExists) return { ledgerExists: false, applied: [], schemaObjects };
   const rows = parseWranglerJson(runWrangler(['d1', 'execute', db.database_id, '--remote', '--json', '--command', 'SELECT id, name FROM d1_migrations ORDER BY id']));
-  return { ledgerExists: true, applied: parseAppliedLedgerRows(rows) };
+  return { ledgerExists: true, applied: parseAppliedLedgerRows(rows), schemaObjects };
 }
 
 async function loadInventory() {
@@ -152,7 +218,8 @@ async function report(state, extra = '') {
     `- Target database UUID: \`${state.databaseId}\``,
     `- Repository revision: \`${state.revision}\``,
     `- Repository migrations: ${state.inventory.map(name => `\`${name}\``).join(', ')}`,
-    `- Remote migration ledger: ${state.ledgerExists ? 'present' : 'absent (fresh database state)'}`,
+    `- Remote migration ledger: ${state.ledgerExists ? 'present' : 'absent'}`,
+    `- Remote schema objects: ${state.schemaObjects.length ? state.schemaObjects.map(object => `\`${object.type} ${object.name}\``).join(', ') : '(none)'}`,
     `- Remote applied migrations: ${state.applied.length ? state.applied.map(name => `\`${name}\``).join(', ') : '(none)'}`,
     `- Remote pending migrations: ${state.pending.length ? state.pending.map(name => `\`${name}\``).join(', ') : '(none)'}`,
     `- Unrecognized, duplicate, malformed, or inconsistent state: ${state.eligible ? 'none' : 'present; deployment is blocked'}`,

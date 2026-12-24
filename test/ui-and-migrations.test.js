@@ -67,7 +67,7 @@ test('D1 inspection is read-only and deployment is manual, serialized, and finge
   assert.match(deploy,/CLOUDFLARE_D1_READ_TOKEN:\s*\$\{\{\s*secrets\.CLOUDFLARE_D1_READ_TOKEN\s*\}\}/);
   assert.match(gate,/process\.env\.CLOUDFLARE_D1_READ_TOKEN/);
   assert.doesNotMatch(inspect,/d1 migrations apply|wrangler@4 deploy|npm run d1:authorize/);
-  assert.match(gate,/SELECT name FROM sqlite_master/);assert.match(gate,/SELECT id, name FROM d1_migrations ORDER BY id/);assert.doesNotMatch(gate,/d1', 'migrations', 'apply|wrangler@4 deploy/);
+  assert.match(gate,/SELECT type, name, tbl_name FROM sqlite_master/);assert.match(gate,/SELECT id, name FROM d1_migrations ORDER BY id/);assert.doesNotMatch(gate,/d1', 'migrations', 'apply|wrangler@4 deploy/);
   assert.match(deploy,/approved_database_id/);assert.match(deploy,/migration_fingerprint/);assert.match(deploy,/APPROVE_D1_AND_WORKER_DEPLOY/);
   assert.match(deploy,/concurrency:/);assert.match(deploy,/cancel-in-progress: false/);assert.match(deploy,/npm run verify/);
   assert.ok(deploy.indexOf('Reinspect remote D1 and validate fingerprint-bound approval')<deploy.indexOf('Apply approved D1 migrations'));
