@@ -57,13 +57,20 @@ test('migration state fails closed for unknown, duplicate, unordered, and missin
   assert.throws(() => assess(['0009_unknown.sql']), /Unexpected/);
   assert.throws(() => assess(['0001_usage.sql', '0001_usage.sql']), /Duplicate/);
   assert.throws(() => assess(['0001_usage.sql', '0003_retention_indexes.sql']), /valid applied prefix/);
-  assert.throws(() => assessMigrationState({ databaseId, revision, inventory, fileHashes: {}, applied: [], ledgerExists: false, schemaObjects: [] }), /content hash/);
+  assert.throws(() => assessMigrationState({ databaseId, revision, inventory, fileHashes: {}, applied: [], ledgerExists: false, schemaObjects: expectedSchemaObjects([], false) }), /content hash/);
 });
 
 test('migration state fails closed when the ledger is absent but any application schema object exists', () => {
   const legacy = [{ type: 'table', name: 'daily_usage', table: 'daily_usage' }];
   assert.throws(() => assess([], false, legacy), /schema conflicts.*unexpected: table:daily_usage:daily_usage/);
   assert.throws(() => assess([], false, [{ type: 'table', name: 'other_app_table', table: 'other_app_table' }]), /schema conflicts.*unexpected/);
+});
+
+test('migration state permits only Cloudflare D1 reserved _cf_KV alongside an otherwise empty schema', () => {
+  const systemSchema = [{ type: 'table', name: '_cf_KV', table: '_cf_KV' }];
+  assert.deepEqual(assess([], false, systemSchema).schemaObjects, systemSchema);
+  assert.throws(() => assess([], false, [{ type: 'table', name: '_cf_other', table: '_cf_other' }]), /schema conflicts.*unexpected/);
+  assert.throws(() => assess([], false, [{ type: 'view', name: '_cf_KV', table: '_cf_KV' }]), /schema conflicts.*unexpected/);
 });
 
 test('migration state requires the exact schema for each applied prefix and ledger presence', () => {
@@ -75,10 +82,11 @@ test('migration state requires the exact schema for each applied prefix and ledg
 
 test('fingerprint changes with database, repository revision, or migration content', () => {
   const baseline = assess([]).fingerprint;
-  assert.notEqual(assessMigrationState({ databaseId: 'abcdefab-1234-4234-8234-123456789abc', revision, inventory, fileHashes, applied: [], ledgerExists: false, schemaObjects: [] }).fingerprint, baseline);
-  assert.notEqual(assessMigrationState({ databaseId, revision: 'b'.repeat(40), inventory, fileHashes, applied: [], ledgerExists: false, schemaObjects: [] }).fingerprint, baseline);
+  const schemaObjects = expectedSchemaObjects([], false);
+  assert.notEqual(assessMigrationState({ databaseId: 'abcdefab-1234-4234-8234-123456789abc', revision, inventory, fileHashes, applied: [], ledgerExists: false, schemaObjects }).fingerprint, baseline);
+  assert.notEqual(assessMigrationState({ databaseId, revision: 'b'.repeat(40), inventory, fileHashes, applied: [], ledgerExists: false, schemaObjects }).fingerprint, baseline);
   const changedHashes = { ...fileHashes, [inventory[0]]: 'f'.repeat(64) };
-  assert.notEqual(assessMigrationState({ databaseId, revision, inventory, fileHashes: changedHashes, applied: [], ledgerExists: false, schemaObjects: [] }).fingerprint, baseline);
+  assert.notEqual(assessMigrationState({ databaseId, revision, inventory, fileHashes: changedHashes, applied: [], ledgerExists: false, schemaObjects }).fingerprint, baseline);
   assert.notEqual(assess(['0001_usage.sql']).fingerprint, baseline);
   assert.notEqual(assess([], true).fingerprint, baseline);
 });

@@ -95,7 +95,8 @@ const APPLICATION_SCHEMA = [
 export function expectedSchemaObjects(applied, ledgerExists) {
   const stage = applied.length;
   if (!Number.isSafeInteger(stage) || stage < 0 || stage >= APPLICATION_SCHEMA.length) throw new Error('Applied migration count is outside the supported repository schema.');
-  const objects = [...APPLICATION_SCHEMA[stage]];
+  // Cloudflare documents this exact reserved D1 storage table. It is not application schema and cannot be queried.
+  const objects = [...APPLICATION_SCHEMA[stage], { type: 'table', name: '_cf_KV', table: '_cf_KV' }];
   if (ledgerExists) objects.push({ type: 'table', name: 'd1_migrations', table: 'd1_migrations' });
   return objects.sort((a, b) => `${a.type}:${a.name}:${a.table}`.localeCompare(`${b.type}:${b.name}:${b.table}`));
 }
@@ -219,7 +220,7 @@ async function report(state, extra = '') {
     `- Repository revision: \`${state.revision}\``,
     `- Repository migrations: ${state.inventory.map(name => `\`${name}\``).join(', ')}`,
     `- Remote migration ledger: ${state.ledgerExists ? 'present' : 'absent'}`,
-    `- Remote schema objects: ${state.schemaObjects.length ? state.schemaObjects.map(object => `\`${object.type} ${object.name}\``).join(', ') : '(none)'}`,
+    `- Remote schema objects: ${state.schemaObjects.length ? state.schemaObjects.map(object => `\`${object.type} ${object.name}${object.name === '_cf_KV' ? ' (Cloudflare-reserved)' : ''}\``).join(', ') : '(none)'}`,
     `- Remote applied migrations: ${state.applied.length ? state.applied.map(name => `\`${name}\``).join(', ') : '(none)'}`,
     `- Remote pending migrations: ${state.pending.length ? state.pending.map(name => `\`${name}\``).join(', ') : '(none)'}`,
     `- Unrecognized, duplicate, malformed, or inconsistent state: ${state.eligible ? 'none' : 'present; deployment is blocked'}`,
