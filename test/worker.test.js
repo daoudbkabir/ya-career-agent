@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import worker from '../src/index.js';
+import { encryptPayload } from '../src/security.js';
 import { FakeD1, request } from './helpers.js';
 
 const base='https://agent.example';
@@ -151,6 +152,34 @@ test('admin logout clears the signed session cookie after CSRF validation',async
   const login=await worker.fetch(request(base,'/api/admin/login',{password:e.ADMIN_PASSWORD}),e,{});const csrf=(await login.json()).csrf,cookie=login.headers.get('Set-Cookie').split(';')[0];
   const logout=await worker.fetch(new Request(base+'/api/admin/logout',{method:'POST',headers:{Origin:base,Cookie:cookie,'X-CSRF-Token':csrf}}),e,{});
   assert.equal(logout.status,200);assert.match(logout.headers.get('Set-Cookie'),/Max-Age=0/);
+});
+test('admin settings report notification readiness without exposing the topic secret',async()=>{
+  const e=env({ADMIN_PASSWORD:'a-strong-test-password',SESSION_SECRET:'s'.repeat(48),NTFY_TOPIC:'private-topic-value'});
+  const login=await worker.fetch(request(base,'/api/admin/login',{password:e.ADMIN_PASSWORD}),e,{});const csrf=(await login.json()).csrf,cookie=login.headers.get('Set-Cookie').split(';')[0];
+  const response=await worker.fetch(new Request(base+'/api/admin/settings',{headers:{Cookie:cookie}}),e,{});
+  assert.equal(response.status,200);const body=await response.json();assert.deepEqual(body.notifications,{provider:'ntfy',configured:true});assert.doesNotMatch(JSON.stringify(body),/private-topic-value/);
+  const invalid=await worker.fetch(new Request(base+'/api/admin/settings',{method:'PUT',headers:{Origin:base,Cookie:cookie,'X-CSRF-Token':csrf,'Content-Type':'application/json'},body:JSON.stringify({provider_order:'gemini,gemini'})}),e,{});
+  assert.equal(invalid.status,400);
+});
+test('admin can review, update, and delete a request while deletion erases ciphertext',async()=>{
+  const key=Buffer.alloc(32,5).toString('base64'),e=env({ADMIN_PASSWORD:'a-strong-test-password',SESSION_SECRET:'s'.repeat(48),REQUEST_ENCRYPTION_KEY:key}),reference='YA-7d0d4594-75d0-4c0a-9ced-1f10e42acddb';
+  const encrypted=await encryptPayload(e,{name:'Visitor',email:'visitor@example.com',goal:'Review my CV'});
+  e.CHAT_DB.requests.set(reference,{reference,category:'ats_cv',status:'new',encrypted_payload:encrypted.data,payload_iv:encrypted.iv,created_at:'2026-12-20T00:00:00.000Z',updated_at:'2026-12-20T00:00:00.000Z',delete_after:'2027-06-18T00:00:00.000Z'});
+  const login=await worker.fetch(request(base,'/api/admin/login',{password:e.ADMIN_PASSWORD}),e,{});const csrf=(await login.json()).csrf,cookie=login.headers.get('Set-Cookie').split(';')[0],headers={Origin:base,Cookie:cookie,'X-CSRF-Token':csrf,'Content-Type':'application/json'};
+  const listed=await worker.fetch(new Request(base+'/api/admin/requests',{headers:{Cookie:cookie}}),e,{});assert.equal(listed.status,200);assert.equal((await listed.json()).requests[0].details.email,'visitor@example.com');
+  const updated=await worker.fetch(new Request(base+`/api/admin/requests/${reference}`,{method:'PATCH',headers,body:JSON.stringify({status:'reviewing'})}),e,{});assert.equal(updated.status,200);assert.equal(e.CHAT_DB.requests.get(reference).status,'reviewing');
+  const invalid=await worker.fetch(new Request(base+`/api/admin/requests/${reference}`,{method:'PATCH',headers,body:JSON.stringify({status:'invented'})}),e,{});assert.equal(invalid.status,400);
+  const deleted=await worker.fetch(new Request(base+`/api/admin/requests/${reference}`,{method:'PATCH',headers,body:JSON.stringify({status:'deleted'})}),e,{});assert.equal(deleted.status,200);assert.equal(e.CHAT_DB.requests.get(reference).encrypted_payload,'');assert.equal(e.CHAT_DB.requests.get(reference).payload_iv,'');
+  const again=await worker.fetch(new Request(base+`/api/admin/requests/${reference}`,{method:'PATCH',headers,body:JSON.stringify({status:'closed'})}),e,{});assert.equal(again.status,404);
+});
+test('manual retention applies the same privacy cleanup windows as scheduled retention',async()=>{
+  const e=env({ADMIN_PASSWORD:'a-strong-test-password',SESSION_SECRET:'s'.repeat(48)});
+  const login=await worker.fetch(request(base,'/api/admin/login',{password:e.ADMIN_PASSWORD}),e,{});const csrf=(await login.json()).csrf,cookie=login.headers.get('Set-Cookie').split(';')[0];
+  const response=await worker.fetch(new Request(base+'/api/admin/retention/run',{method:'POST',headers:{Origin:base,Cookie:cookie,'X-CSRF-Token':csrf,'Content-Type':'application/json'},body:'{}'}),e,{});
+  assert.equal(response.status,200);assert.deepEqual(await response.json(),{deletedRequests:0});
+  assert.ok(e.CHAT_DB.statements.some(sql=>sql.includes('DELETE FROM feedback')));
+  assert.ok(e.CHAT_DB.statements.some(sql=>sql.includes('DELETE FROM sync_runs')));
+  assert.ok(e.CHAT_DB.statements.some(sql=>sql.includes('DELETE FROM admin_audit')));
 });
 test('every admin data route rejects unauthenticated access and every mutation requires CSRF',async()=>{
   const e=env({ADMIN_PASSWORD:'a-strong-test-password',SESSION_SECRET:'s'.repeat(48)});
