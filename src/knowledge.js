@@ -26,19 +26,24 @@ export async function syncBlogger(db) {
     const collected = [];
     let start = 1;
     let complete = false;
-    while (collected.length < 500) {
-      const url = `${BLOG_FEED}&max-results=100&start-index=${start}`;
+    while (true) {
+      const url = BLOG_FEED + '&max-results=100&start-index=' + start;
       const res = await fetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
-      if (!res.ok) throw new Error(`feed_http_${res.status}`);
+      if (!res.ok) throw new Error('feed_http_' + res.status);
       const json = await res.json();
       const entries = json?.feed?.entry;
       if (!Array.isArray(entries)) throw new Error('feed_invalid');
+      if (collected.length + entries.length > 500) throw new Error('feed_page_limit');
       collected.push(...entries);
       if (entries.length < 100) { complete = true; break; }
       start += entries.length;
+      if (start > 501) throw new Error('feed_page_limit');
     }
     if (!complete) throw new Error('feed_page_limit');
-    const published = collected.flatMap(normalizeEntry).slice(0, 500);
+    const published = collected.flatMap(normalizeEntry);
+    // Never deactivate the existing knowledge base when Blogger returns an empty or
+    // partially malformed feed. A full, valid inventory is required before cleanup.
+    if (published.length === 0 || published.length !== collected.length) throw new Error('feed_entries_invalid');
     const now = new Date().toISOString();
     let changed = 0;
     for (const article of published) {
