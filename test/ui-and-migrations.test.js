@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { syncBlogger } from '../src/knowledge.js';
+import { retrieveKnowledge, syncBlogger } from '../src/knowledge.js';
 
 const root=resolve(import.meta.dirname,'..');
 test('Blogger launcher and chat include responsive, accessible, anonymous controls',async()=>{
@@ -47,11 +47,66 @@ test('Blogger sync canonicalizes and updates articles, and only deactivates stal
     const first=await syncBlogger(db);assert.deepEqual({status:first.status,fetched:first.fetched,changed:first.changed,removed:first.removed},{status:'success',fetched:2,changed:2,removed:0});
     const article=db.articles.get('https://yaopportunities.blogspot.com/2026/12/opening.html');assert.equal(article.title,'A & opportunity');assert.equal(article.body_text,'First version');
     const repeated=await syncBlogger(db);assert.equal(repeated.changed,0);assert.equal(repeated.removed,0);
-    page=[entry('https://yaopportunities.blogspot.com/2026/12/opening.html','Updated details'),entry('https://attacker.example/post','not imported'),entry('http://yaopportunities.blogspot.com/insecure','not imported')];
+    page=[entry('https://yaopportunities.blogspot.com/2026/12/opening.html','Updated details')];
     const changed=await syncBlogger(db);assert.equal(changed.fetched,1);assert.equal(changed.changed,1);assert.equal(changed.removed,1);assert.equal(db.articles.get(article.canonical_url).body_text,'Updated details');assert.equal(db.articles.get('https://yaopportunities.blogspot.com/2026/12/older.html').status,'inactive');
     globalThis.fetch=async()=>new Response('{}',{status:503});
     await assert.rejects(syncBlogger(db),/feed_http_503/);assert.equal([...db.articles.values()][0].status,'active');
   }finally{globalThis.fetch=original}
+});
+test('Blogger sync paginates and deduplicates canonical URLs using the newest entry',async()=>{
+  const original=globalThis.fetch,db=new KnowledgeD1(),requests=[];
+  const entry=(id,updated='2026-12-02T00:00:00Z',body=`Body ${id}`)=>({title:{$t:`Post ${id}`},link:[{rel:'alternate',href:`https://yaopportunities.blogspot.com/2026/12/${id}.html`}],content:{$t:body},published:{$t:'2026-12-01T00:00:00Z'},updated:{$t:updated}});
+  const firstPage=Array.from({length:100},(_,i)=>entry(`post-${i}`));
+  firstPage[0]=entry('post-0','2026-12-02T00:00:00Z','Older duplicate');
+  try{
+    // Make the second page a tracking-parameter duplicate of the first page URL.
+    globalThis.fetch=async url=>{const parsed=new URL(url),start=Number(parsed.searchParams.get('start-index'));requests.push(start);const last=entry('post-0','2026-12-03T00:00:00Z','Newest duplicate');last.link[0].href+='?m=1';return new Response(JSON.stringify({feed:{entry:start===1?firstPage:[last]}}),{headers:{'Content-Type':'application/json'}})};
+    const result=await syncBlogger(db);
+    assert.deepEqual(requests,[1,101]);assert.equal(result.fetched,100);assert.equal(result.changed,100);
+    assert.equal(db.articles.get('https://yaopportunities.blogspot.com/2026/12/post-0.html').body_text,'Newest duplicate');
+  }finally{globalThis.fetch=original}
+});
+test('malformed Blogger entries fail the sync without deactivating previously active articles',async()=>{
+  const original=globalThis.fetch,db=new KnowledgeD1();
+  const valid={title:{$t:'Still published'},link:[{rel:'alternate',href:'https://yaopportunities.blogspot.com/2026/12/still-published.html'}],content:{$t:'Keep this article active'},published:{$t:'2026-12-01T00:00:00Z'},updated:{$t:'2026-12-02T00:00:00Z'}};
+  globalThis.fetch=async()=>new Response(JSON.stringify({feed:{entry:[valid]}}),{headers:{'Content-Type':'application/json'}});
+  try{
+    await syncBlogger(db);
+    globalThis.fetch=async()=>new Response(JSON.stringify({feed:{entry:[valid,{title:{$t:'Malformed without a link'},content:{$t:'Cannot safely reconcile this feed'}}]}}),{headers:{'Content-Type':'application/json'}});
+    await assert.rejects(syncBlogger(db),/feed_entry_invalid/);
+    assert.equal(db.articles.get('https://yaopportunities.blogspot.com/2026/12/still-published.html').status,'active');
+    assert.equal(db.runs.at(-1).status,'failed');
+  }finally{globalThis.fetch=original}
+});
+test('empty and malformed feeds fail closed without deactivating active articles',async()=>{
+  const original=globalThis.fetch,db=new KnowledgeD1();
+  const entry={title:{$t:'Still published'},link:[{rel:'alternate',href:'https://yaopportunities.blogspot.com/2026/12/still-published.html'}],content:{$t:'Keep this article active'},published:{$t:'2026-12-01T00:00:00Z'},updated:{$t:'2026-12-02T00:00:00Z'}};
+  try{
+    globalThis.fetch=async()=>new Response(JSON.stringify({feed:{entry:[entry]}}),{headers:{'Content-Type':'application/json'}});
+    await syncBlogger(db);
+    globalThis.fetch=async()=>new Response(JSON.stringify({feed:{entry:[]}}),{headers:{'Content-Type':'application/json'}});
+    await assert.rejects(syncBlogger(db),/feed_empty/);
+    assert.equal(db.articles.get(entry.link[0].href).status,'active');
+    globalThis.fetch=async()=>new Response('{not json',{headers:{'Content-Type':'application/json'}});
+    await assert.rejects(syncBlogger(db));
+    assert.equal(db.articles.get(entry.link[0].href).status,'active');
+    assert.equal(db.runs.at(-1).status,'failed');
+  }finally{globalThis.fetch=original}
+});
+test('knowledge retrieval matches English and Bangla articles and FAQs',async()=>{
+  const sqlite=new DatabaseSync(':memory:');
+  try{
+    sqlite.exec('CREATE TABLE knowledge_articles(canonical_url TEXT,title TEXT,body_text TEXT,published_at TEXT,updated_at TEXT,status TEXT); CREATE TABLE faqs(question TEXT,answer TEXT,language TEXT,updated_at TEXT,active INTEGER);');
+    sqlite.prepare('INSERT INTO knowledge_articles VALUES(?,?,?,?,?,?)').run('https://yaopportunities.blogspot.com/2026/12/scholarship.html','Scholarship guide','Scholarship applications need a verified deadline.','2026-12-01','2026-12-02','active');
+    sqlite.prepare('INSERT INTO knowledge_articles VALUES(?,?,?,?,?,?)').run('https://yaopportunities.blogspot.com/2026/12/bangla.html','স্কলারশিপ গাইড','বাংলাদেশের শিক্ষার্থীদের জন্য স্কলারশিপের আবেদন।','2026-12-01','2026-12-03','active');
+    sqlite.prepare('INSERT INTO faqs VALUES(?,?,?,?,?)').run('ভর্তি আবেদন','ভর্তি আবেদন করতে অফিসিয়াল পোর্টাল দেখুন।','bn','2026-12-04',1);
+    const db={prepare:sql=>{const statement=sqlite.prepare(sql);return{bind:(...values)=>({all:async()=>({results:statement.all(...values)})})}}};
+    const english=await retrieveKnowledge(db,'scholarship deadline');
+    assert.equal(english.some(row=>row.title==='Scholarship guide'),true);
+    assert.equal(english.find(row=>row.title==='Scholarship guide').url,'https://yaopportunities.blogspot.com/2026/12/scholarship.html');
+    const bangla=await retrieveKnowledge(db,'বাংলাদেশ স্কলারশিপ ভর্তি');
+    assert.equal(bangla.some(row=>row.title==='স্কলারশিপ গাইড'),true);assert.equal(bangla.find(row=>row.title==='স্কলারশিপ গাইড').url,'https://yaopportunities.blogspot.com/2026/12/bangla.html');assert.equal(bangla.some(row=>row.kind==='faq'),true);
+  }finally{sqlite.close()}
 });
 test('D1 inspection is read-only and deployment is manual, serialized, and fingerprint-gated',async()=>{
   const [deploy,inspect,gate,config]=await Promise.all([

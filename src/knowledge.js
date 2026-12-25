@@ -3,7 +3,7 @@ import { SITE_URL, sha256Hex, text, isValidHttpUrl } from './security.js';
 const BLOG_FEED = `${SITE_URL}/feeds/posts/default?alt=json`;
 
 export async function retrieveKnowledge(db, query, max = 5) {
-  const tokens = [...new Set(text(query, 400).toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || [])].slice(0, 8);
+  const tokens = [...new Set(text(query, 400).toLowerCase().match(/[\p{L}\p{M}\p{N}]{3,}/gu) || [])].slice(0, 8);
   if (!tokens.length) return [];
   const clauses = tokens.map(() => '(lower(title) LIKE ? OR lower(body_text) LIKE ?)').join(' OR ');
   const bind = tokens.flatMap(token => [`%${escapeLike(token)}%`, `%${escapeLike(token)}%`]);
@@ -38,7 +38,15 @@ export async function syncBlogger(db) {
       start += entries.length;
     }
     if (!complete) throw new Error('feed_page_limit');
-    const published = collected.flatMap(normalizeEntry).slice(0, 500);
+    if (collected.length === 0) throw new Error('feed_empty');
+    const normalized = collected.map(normalizeEntry);
+    if (normalized.some(article => !article)) throw new Error('feed_entry_invalid');
+    const byUrl = new Map();
+    for (const article of normalized) {
+      const previous = byUrl.get(article.url);
+      if (!previous || entryTimestamp(article) >= entryTimestamp(previous)) byUrl.set(article.url, article);
+    }
+    const published = [...byUrl.values()];
     const now = new Date().toISOString();
     let changed = 0;
     for (const article of published) {
@@ -68,12 +76,13 @@ export async function syncBlogger(db) {
 
 function normalizeEntry(entry) {
   const title = cleanHtml(entry?.title?.$t || '', 240);
-  const link = entry?.link?.find(item => item.rel === 'alternate')?.href || '';
-  if (!title || !isValidHttpUrl(link) || new URL(link).origin !== SITE_URL) return [];
+  const link = Array.isArray(entry?.link) ? entry.link.find(item => item?.rel === 'alternate')?.href || '' : '';
+  if (!title || !isValidHttpUrl(link) || new URL(link).origin !== SITE_URL) return null;
   const body = cleanHtml(entry?.content?.$t || entry?.summary?.$t || '', 18000);
-  if (!body) return [];
-  return [{ url: canonicalBlogUrl(link), title, body, published: validIso(entry?.published?.$t), updated: validIso(entry?.updated?.$t) }];
+  if (!body) return null;
+  return { url: canonicalBlogUrl(link), title, body, published: validIso(entry?.published?.$t), updated: validIso(entry?.updated?.$t) };
 }
+function entryTimestamp(entry) { return Date.parse(entry.updated || entry.published || '') || 0; }
 function canonicalBlogUrl(value) {
   const url = new URL(value); url.hash = ''; url.search = '';
   return url.toString().replace(/\/$/, '');
