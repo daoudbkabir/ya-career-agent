@@ -102,7 +102,9 @@ async function handleRequestSubmit(request, env, ctx) {
   if (!requireSameOrigin(request)) return json({ error: 'Same-origin request required.' }, 403);
   const parsed = await readJson(request, 5000); if (parsed.error) return json({ error: parsed.error }, parsed.status);
   if (!env.CHAT_DB) return json({ error: 'Service request intake is not configured.' }, 503);
-  if (env.REQUEST_LIMITER && !await env.REQUEST_LIMITER.limit({ key: `request:${await visitorKey(request,'')}` }).then(x=>x.success)) return json({ error: 'Please wait before submitting another service request.' },429);
+  const requestLimit = await checkLimit(env.REQUEST_LIMITER, `request:${await visitorKey(request,'')}`);
+  if (requestLimit === 'unavailable') return json({ error: 'Service request protection is unavailable. Please try again later.' }, 503);
+  if (requestLimit === 'limited') return json({ error: 'Please wait before submitting another service request.' },429);
   const body = parsed.value;
   if (body?.confirmed !== true || body?.privacyVersion !== PRIVACY_VERSION) return json({ error: 'Review the privacy and charges notice, then confirm before submitting.' }, 400);
   const checked = validateRequest(body);
@@ -142,6 +144,10 @@ async function handleFeedback(request, env) {
   if(!['helpful','not_helpful'].includes(body?.rating)) return json({error:'Choose helpful or not helpful.'},400);
   const category=text(body?.category,80).replace(/[^\p{L}\p{N} _-]/gu,'');
   const comment=text(body?.comment,300);
+  if(/(?:\d[ -]?){13,}/.test(comment) || /password|credit\s*card|passport|national\s*id/i.test(comment)) return json({error:'Please remove passwords, payment data, identity numbers, and passport details.'},400);
+  const feedbackLimit = await checkLimit(env.REQUEST_LIMITER, `feedback:${await visitorKey(request,'')}`);
+  if (feedbackLimit === 'unavailable') return json({error:'Feedback protection is unavailable. Please try again later.'},503);
+  if (feedbackLimit === 'limited') return json({error:'Please wait before sending more feedback.'},429);
   await env.CHAT_DB.prepare('INSERT INTO feedback(id,rating,category,comment,created_at) VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),body.rating,category||null,comment||null,new Date().toISOString()).run();
   return json({ok:true});
 }
@@ -166,6 +172,7 @@ async function readSettings(db) { const r=await db.prepare('SELECT key,value FRO
 async function reserve(db,day,provider,cap) { return Boolean(await db.prepare(`INSERT INTO daily_usage(day,provider,attempts,successes,failures) VALUES(?,?,1,0,0) ON CONFLICT(day,provider) DO UPDATE SET attempts=attempts+1 WHERE attempts<? RETURNING attempts`).bind(day,provider,cap).first()); }
 async function visitorKey(request,clientId) { const ip=request.headers.get('CF-Connecting-IP')||'unknown'; const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(`${ip}|${String(clientId||'').slice(0,120)}`)); return [...new Uint8Array(bytes)].map(x=>x.toString(16).padStart(2,'0')).join('').slice(0,40); }
 function integer(value,fallback,max) { const n=Number(value); return Number.isInteger(n)&&n>0?Math.min(n,max):fallback; }
+async function checkLimit(limiter,key) { if (!limiter) return 'unavailable'; try { return (await limiter.limit({key})).success ? true : 'limited'; } catch { return 'unavailable'; } }
 function dhakaDay() { return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dhaka',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()); }
 function withHeaders(response,request,env,{html=false}={}) { const headers=new Headers(response.headers); for(const [k,v] of Object.entries(responseHeaders(request,env,{html}))) headers.set(k,v); if (html) headers.delete('X-Frame-Options'); return new Response(response.body,{status:response.status,statusText:response.statusText,headers}); }
 

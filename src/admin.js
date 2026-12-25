@@ -53,7 +53,9 @@ export async function handleAdmin(request, env) {
 async function login(request, env) {
   if (!adminConfigValid(env) || !env.ADMIN_LIMITER) return json({ error: 'Admin access is not configured.' }, 503);
   const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
-  const limited = await env.ADMIN_LIMITER.limit({ key: `login:${ip}` });
+  let limited;
+  try { limited = await env.ADMIN_LIMITER.limit({ key: `login:${ip}` }); }
+  catch { return json({ error: 'Admin login protection is unavailable. Please try again later.' }, 503); }
   if (!limited.success) return json({ error: 'Too many attempts. Wait and try again.' }, 429);
   const parsed = await readJson(request, 2000); if (parsed.error) return json({ error: parsed.error }, parsed.status);
   const body = parsed.value;

@@ -6,7 +6,7 @@ import worker from '../src/index.js';
 import { FakeD1, request } from './helpers.js';
 
 const base='https://agent.example';
-function env(extra={}){return {CHAT_DB:new FakeD1(),ADMIN_LIMITER:{limit:async()=>({success:true})},ASSETS:{fetch:async req=>{const path=new URL(req.url).pathname;const file=path==='/'?'/index.html':path;try{return new Response(await readFile(resolve(import.meta.dirname,'..','public',`.${file}`)),{headers:{'Content-Type':file.endsWith('.html')?'text/html; charset=utf-8':file.endsWith('.js')?'text/javascript; charset=utf-8':file.endsWith('.css')?'text/css; charset=utf-8':'application/octet-stream'}})}catch{return new Response('Not found',{status:404})}}},...extra}}
+function env(extra={}){return {CHAT_DB:new FakeD1(),ADMIN_LIMITER:{limit:async()=>({success:true})},REQUEST_LIMITER:{limit:async()=>({success:true})},ASSETS:{fetch:async req=>{const path=new URL(req.url).pathname;const file=path==='/'?'/index.html':path;try{return new Response(await readFile(resolve(import.meta.dirname,'..','public',`.${file}`)),{headers:{'Content-Type':file.endsWith('.html')?'text/html; charset=utf-8':file.endsWith('.js')?'text/javascript; charset=utf-8':file.endsWith('.css')?'text/css; charset=utf-8':'application/octet-stream'}})}catch{return new Response('Not found',{status:404})}}},...extra}}
 test('health and static widget pages do not depend on Gmail or Drive',async()=>{
   const e=env();
   const health=await worker.fetch(new Request(base+'/healthz'),e,{});assert.deepEqual(await health.json(),{ok:true});
@@ -102,6 +102,32 @@ test('confirmed service request fails closed when encryption is not configured',
   const e=env();const response=await worker.fetch(request(base,'/api/requests',{category:'education_guidance',name:'Visitor',email:'visitor@example.com',goal:'Plan admissions',privacyVersion:'2026-12-16',confirmed:true,requestId:'43cb751f-2f09-4c99-8d63-14758e7d49c9'}),e,{});
   assert.equal(response.status,503);assert.equal(e.CHAT_DB.requests.size,0);assert.match((await response.json()).error,/not configured/);
 });
+test('service request storage fails closed when its rate limiter is missing or unavailable',async()=>{
+  const body={category:'education_guidance',name:'Visitor',email:'visitor@example.com',goal:'Plan admissions',privacyVersion:'2026-12-16',confirmed:true,requestId:'2a9cb0d1-d0ea-4a6a-b8c2-47caa513be1d'};
+  const encryption=Buffer.alloc(32,9).toString('base64');
+  for(const limiter of [undefined,{limit:async()=>{throw Error('limiter unavailable')}}]){
+    const e=env({REQUEST_ENCRYPTION_KEY:encryption,REQUEST_LIMITER:limiter});
+    const response=await worker.fetch(request(base,'/api/requests',body),e,{});
+    assert.equal(response.status,503);assert.equal(e.CHAT_DB.requests.size,0);
+  }
+});
+test('feedback is same-origin, rate limited, and rejects sensitive free text before storage',async()=>{
+  const denied=await worker.fetch(request(base,'/api/feedback',{rating:'helpful'},'POST',{Origin:'https://attacker.test'}),env(),{});assert.equal(denied.status,403);
+  const limitedEnv=env({REQUEST_LIMITER:{limit:async()=>({success:false})}});
+  const limited=await worker.fetch(request(base,'/api/feedback',{rating:'helpful'}),limitedEnv,{});assert.equal(limited.status,429);assert.equal(limitedEnv.CHAT_DB.writes,0);
+  const noLimiterEnv=env({REQUEST_LIMITER:undefined});
+  const unavailable=await worker.fetch(request(base,'/api/feedback',{rating:'helpful'}),noLimiterEnv,{});assert.equal(unavailable.status,503);assert.equal(noLimiterEnv.CHAT_DB.writes,0);
+  const sensitive=await worker.fetch(request(base,'/api/feedback',{rating:'helpful',comment:'My credit card is 1234'}),env(),{});assert.equal(sensitive.status,400);
+  const savedEnv=env();const saved=await worker.fetch(request(base,'/api/feedback',{rating:'helpful',comment:'Useful answer'}),savedEnv,{});assert.equal(saved.status,200);assert.equal(savedEnv.CHAT_DB.writes,1);
+});
+test('service request remains stored when the optional notification provider fails',async()=>{
+  const original=globalThis.fetch;globalThis.fetch=async()=>{throw Error('notification unavailable')};
+  try{
+    const e=env({REQUEST_ENCRYPTION_KEY:Buffer.alloc(32,6).toString('base64'),NTFY_TOPIC:'qa-topic'});
+    const response=await worker.fetch(request(base,'/api/requests',{category:'ats_cv',name:'Visitor',email:'visitor@example.com',goal:'Review my CV',privacyVersion:'2026-12-16',confirmed:true,requestId:'a8a7e1f9-405c-4d1e-a5f9-b6a10a74cf19'}),e,{});
+    assert.equal(response.status,201);assert.equal((await response.json()).notification,'failed');assert.equal(e.CHAT_DB.requests.size,1);
+  }finally{globalThis.fetch=original}
+});
 test('admin APIs are unauthorized without a signed session and reject missing CSRF',async()=>{
   const e=env({ADMIN_PASSWORD:'a-strong-test-password',SESSION_SECRET:'s'.repeat(48)});
   const unauth=await worker.fetch(new Request(base+'/api/admin/requests',{headers:{Origin:base}}),e,{});assert.equal(unauth.status,401);
@@ -118,6 +144,7 @@ test('admin login fails closed when its rate limiter or password policy is missi
   const noLimiter=await worker.fetch(request(base,'/api/admin/login',{password:baseEnv.ADMIN_PASSWORD}),env({...baseEnv,ADMIN_LIMITER:undefined}),{});assert.equal(noLimiter.status,503);
   const weakPassword=await worker.fetch(request(base,'/api/admin/login',{password:'short'}),env({...baseEnv,ADMIN_PASSWORD:'short'}),{});assert.equal(weakPassword.status,503);
   const limited=await worker.fetch(request(base,'/api/admin/login',{password:baseEnv.ADMIN_PASSWORD}),env({...baseEnv,ADMIN_LIMITER:{limit:async()=>({success:false})}}),{});assert.equal(limited.status,429);
+  const failed=await worker.fetch(request(base,'/api/admin/login',{password:baseEnv.ADMIN_PASSWORD}),env({...baseEnv,ADMIN_LIMITER:{limit:async()=>{throw Error('limiter unavailable')}}}),{});assert.equal(failed.status,503);
 });
 test('admin logout clears the signed session cookie after CSRF validation',async()=>{
   const e=env({ADMIN_PASSWORD:'a-strong-test-password',SESSION_SECRET:'s'.repeat(48)});
