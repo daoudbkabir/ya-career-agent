@@ -14,6 +14,12 @@ test('Blogger launcher and chat include responsive, accessible, anonymous contro
   assert.match(html,/id="messages" aria-live="polite"/);assert.match(html,/id="close"/);assert.match(html,/id="theme"/);assert.match(html,/id="request-open"/);assert.match(html,/id="req-consent"/);assert.match(html,/id="clear"/);assert.match(html,/id="stop" type="button" hidden/);
   assert.match(js,/sessionStorage/);assert.match(js,/readSse/);assert.match(js,/AbortController/);assert.match(js,/activeController\?\.abort\(\)/);assert.match(js,/function markdown/);assert.match(js,/textContent=content/);assert.match(js,/function regenerate/);assert.match(js,/aria-pressed/);assert.match(js,/requestId:crypto\.randomUUID/);assert.match(js,/new URL\(document\.referrer\)\.origin/);assert.match(js,/event\.source!==window\.parent/);assert.match(js,/event\.origin!==parentOrigin/);assert.match(js,/function closeRequestDialog/);assert.match(js,/e\.shiftKey&&document\.activeElement===first/);assert.match(js,/requestOpener\.focus\(\)/);assert.doesNotMatch(js,/postMessage\([^;]+,\s*['"]\*['"]\)|google\.script\.run|drive\.google\.com|accounts\.google\.com/);
 });
+test('admin UI stays usable on mobile and leaves the console closed without a valid session',async()=>{
+  const [css,html,js]=await Promise.all(['public/admin.css','public/admin.html','public/admin.js'].map(p=>readFile(resolve(root,p),'utf8')));
+  assert.match(css,/@media\(max-width:650px\)/);assert.match(css,/\.split\{grid-template-columns:1fr\}/);assert.match(css,/\.tabs\{display:flex;gap:7px;flex-wrap:wrap/);
+  assert.match(html,/name="viewport"/);assert.match(js,/api\('\/api\/admin\/session'\)/);assert.match(js,/credentials:'same-origin'/);
+  assert.match(js,/function restore\(\)\{try\{const s=await api\('\/api\/admin\/session'\);csrf=s\.csrf;showConsole\(\)\}catch\{\}\}/);
+});
 test('widget accepts only the iframe origin and handles close, minimize and expand messages',async()=>{
   const source=await readFile(resolve(root,'public/embed.js'),'utf8');
   const listeners={};

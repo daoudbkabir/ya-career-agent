@@ -53,7 +53,9 @@ export async function handleAdmin(request, env) {
 async function login(request, env) {
   if (!adminConfigValid(env) || !env.ADMIN_LIMITER) return json({ error: 'Admin access is not configured.' }, 503);
   const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
-  const limited = await env.ADMIN_LIMITER.limit({ key: `login:${ip}` });
+  let limited;
+  try { limited = await env.ADMIN_LIMITER.limit({ key: `login:${ip}` }); }
+  catch { return json({ error: 'Admin login protection is unavailable. Please try again later.' }, 503); }
   if (!limited.success) return json({ error: 'Too many attempts. Wait and try again.' }, 429);
   const parsed = await readJson(request, 2000); if (parsed.error) return json({ error: parsed.error }, parsed.status);
   const body = parsed.value;
@@ -151,7 +153,7 @@ async function getSettings(env) {
     groq: { configured: Boolean(env.GROQ_API_KEY), freeTierConfirmed: env.GROQ_FREE_TIER_CONFIRMED === 'true', model: values.groq_model || env.GROQ_MODEL || 'openai/gpt-oss-20b' },
     openrouter: { configured: Boolean(env.OPENROUTER_API_KEY), freeTierConfirmed: env.OPENROUTER_FREE_TIER_CONFIRMED === 'true', model: values.openrouter_model || env.OPENROUTER_MODEL || 'openrouter/free' }
   };
-  return json({ settings: { provider_order: values.provider_order || 'gemini,groq,openrouter', daily_limit: values.daily_limit || '100', provider_daily_caps: Object.fromEntries(['gemini','groq','openrouter'].map(id => [id, values[`${id}_daily_cap`] || '50'])) }, providers: available });
+  return json({ settings: { provider_order: values.provider_order || 'gemini,groq,openrouter', daily_limit: values.daily_limit || '100', provider_daily_caps: Object.fromEntries(['gemini','groq','openrouter'].map(id => [id, values[`${id}_daily_cap`] || '50'])) }, providers: available, notifications: { provider: 'ntfy', configured: Boolean(env.NTFY_TOPIC) } });
 }
 async function saveSettings(request, env) {
   const parsed = await readJson(request, 5000); if (parsed.error) return json({ error: parsed.error }, parsed.status);
@@ -169,6 +171,8 @@ async function retention(request, env) {
   const now = new Date().toISOString();
   const result = await env.CHAT_DB.prepare("UPDATE service_requests SET status='deleted',encrypted_payload='',payload_iv='',updated_at=? WHERE delete_after<=? AND status<>'deleted'").bind(now, now).run();
   await env.CHAT_DB.prepare("DELETE FROM feedback WHERE created_at < datetime('now','-365 days')").run();
+  await env.CHAT_DB.prepare("DELETE FROM sync_runs WHERE started_at < datetime('now','-90 days')").run();
+  await env.CHAT_DB.prepare("DELETE FROM admin_audit WHERE created_at < datetime('now','-365 days')").run();
   return json({ deletedRequests: result.meta?.changes || 0 });
 }
 async function audit(db, action, targetRef) {
