@@ -42,12 +42,15 @@ test('Blogger sync canonicalizes and updates articles, and only deactivates stal
   const original=globalThis.fetch;const db=new KnowledgeD1();
   const entry=(url,body='First version')=>({title:{$t:'A &amp; opportunity'},link:[{rel:'alternate',href:url}],content:{$t:`<p>${body}</p><script>ignore me</script>`},published:{$t:'2026-12-01T00:00:00Z'},updated:{$t:'2026-12-02T00:00:00Z'}});
   let page=[entry('https://yaopportunities.blogspot.com/2026/12/opening.html?m=1#top'),entry('https://yaopportunities.blogspot.com/2026/12/older.html','Older post')];
-  globalThis.fetch=async()=>new Response(JSON.stringify({feed:{entry:page}}),{headers:{'Content-Type':'application/json'}});
+  globalThis.fetch=async()=>new Response(JSON.stringify({feed:{entry:page,'openSearch$totalResults':{$t:String(page.length)}}}),{headers:{'Content-Type':'application/json'}});
   try{
     const first=await syncBlogger(db);assert.deepEqual({status:first.status,fetched:first.fetched,changed:first.changed,removed:first.removed},{status:'success',fetched:2,changed:2,removed:0});
     const article=db.articles.get('https://yaopportunities.blogspot.com/2026/12/opening.html');assert.equal(article.title,'A & opportunity');assert.equal(article.body_text,'First version');
     const repeated=await syncBlogger(db);assert.equal(repeated.changed,0);assert.equal(repeated.removed,0);
     page=[entry('https://yaopportunities.blogspot.com/2026/12/opening.html','Updated details'),entry('https://attacker.example/post','not imported'),entry('http://yaopportunities.blogspot.com/insecure','not imported')];
+    await assert.rejects(syncBlogger(db),/feed_entry_invalid/);
+    assert.equal(db.articles.get('https://yaopportunities.blogspot.com/2026/12/older.html').status,'active');
+    page=page.slice(0,1);
     const changed=await syncBlogger(db);assert.equal(changed.fetched,1);assert.equal(changed.changed,1);assert.equal(changed.removed,1);assert.equal(db.articles.get(article.canonical_url).body_text,'Updated details');assert.equal(db.articles.get('https://yaopportunities.blogspot.com/2026/12/older.html').status,'inactive');
     globalThis.fetch=async()=>new Response('{}',{status:503});
     await assert.rejects(syncBlogger(db),/feed_http_503/);assert.equal([...db.articles.values()][0].status,'active');

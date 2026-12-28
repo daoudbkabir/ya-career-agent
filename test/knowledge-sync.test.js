@@ -45,6 +45,7 @@ test('incomplete, malformed and failed pages preserve existing articles', async 
     globalThis.fetch = feed([entry('existing')]);
     await syncBlogger(db);
     const cases = [
+      async () => Response.json({ feed: { entry: [entry('new')] } }),
       async () => Response.json({ feed: { 'openSearch$totalResults': { $t: '2' }, entry: [entry('new')] } }),
       async () => Response.json({ feed: { entry: [entry('new'), { title: { $t: 'invalid' } }] } }),
       async () => new Response('{bad'),

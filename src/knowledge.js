@@ -40,7 +40,7 @@ export async function syncBlogger(db) {
         const total = Number(totalValue);
         if (!Number.isSafeInteger(total) || (expectedTotal !== null && total !== expectedTotal)) throw new Error('feed_inconsistent');
         expectedTotal = total;
-      } else if (expectedTotal !== null) throw new Error('feed_inconsistent');
+      } else throw new Error('feed_incomplete');
       if (startValue !== undefined && String(startValue) !== String(start)) throw new Error('feed_inconsistent');
       const entries = feed.entry === undefined && expectedTotal !== null && start > expectedTotal ? [] : feed.entry;
       if (!Array.isArray(entries) || entries.length > 100) throw new Error('feed_invalid');
