@@ -13,3 +13,11 @@
       @media(max-width:520px){:host{right:12px!important;bottom:12px!important}.panel,.panel.expanded{position:fixed;inset:8px;width:auto;height:auto;min-height:0;border-radius:18px}.bar{height:46px}.launcher{width:68px;height:68px}.launcher svg{width:61px;height:61px}}
       @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
     
+
+      button:focus-visible { outline: 2px solid #0a66c2; outline-offset: 2px; }
+      @media (max-height: 430px) {
+        .panel, .panel.expanded { min-height: 0; height: calc(100dvh - 100px); }
+      }
+      @media (max-width: 520px) {
+        .panel, .panel.expanded { height: auto; }
+      }

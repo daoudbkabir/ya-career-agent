@@ -2,4 +2,4 @@
 
 - Complete the remaining admin/service integration and session revocation work.
 - Run the complete project verification after integration.
-- Push and verify the completed integration branch.
+- Verify the completed integration branch after the outstanding engineering work.
