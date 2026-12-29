@@ -1,7 +1,14 @@
 # Security engineering handoff
 
-Release remains blocked pending a qualified engineering review of admin authentication and session behavior. The reported copied-cookie logout limitation has not been independently verified in this work.
+Checkpoint 03abcac8a1c83b155ed690980b3ef69927de55dc on integration/v1-qa.
 
-[PR #4](https://github.com/daoudbkabir/ya-career-agent/pull/4) remains unreviewed and unintegrated on this branch. The responsible engineer should reconcile it with the current branch and provide evidence of the required acceptance tests before release.
+Release remains blocked pending the outstanding admin/service integration and an authorized security review. The reported copied-cookie logout limitation has not been independently verified here. [PR #4](https://github.com/daoudbkabir/ya-career-agent/pull/4) remains unintegrated.
 
-No authentication implementation or security testing was performed during the presentation and content-sync work. No production deployment or migration was performed.
+## Handoff checklist
+
+1. The integration owner reviews PR #4 against the checkpoint and records the actual changed paths and overlapping changes here. That comparison remains outstanding.
+2. The owner separates ordinary product changes from changes requiring security review before selecting changes for integration.
+3. The responsible engineer completes the outstanding security work and records acceptance evidence.
+4. The integration owner updates PROJECT_STATE.md and BACKLOG.md with the resulting status before release verification.
+
+This handoff records status only. No security-sensitive code was reviewed or changed in this preparation pass.
